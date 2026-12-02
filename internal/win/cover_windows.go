@@ -327,7 +327,21 @@ type CoverSpec struct {
 	Rect  Rect    // where, in screen pixels
 	Show  bool    // visible now (the owner is shown and not minimized)
 	Main  bool    // the main window's cover (gets the boot screen), else a plain one
+	// Only for the stand-alone cover (no Owner): where it stays in the z-order while the emulator has no window (the
+	// old window's place, zorder_windows.go). Lift: above every window that is not topmost; Under: right under that
+	// window. Neither: wherever it was shown. Put back when something else comes between, at most coverZMoves times.
+	// Pin: in the topmost band for now (while the new emulator window is put at the top under it); without Pin it never
+	// stays there. Seed: where it is first shown, right under this window of ours (the old window's cover: the old
+	// window's place). Measured: a window of another process as the place to put it under can be refused (access
+	// denied); whatever z-order move is refused, the cover is shown where it is and that move is not tried again.
+	Lift  bool
+	Under uintptr
+	Pin   bool
+	Seed  uintptr
 }
+
+// coverZMoves is the most z-order moves the stand-alone cover makes to stay where Lift or Under say.
+const coverZMoves = 40
 
 // OverlayOptions of RunOverlay. Every function runs on the overlay's thread.
 type OverlayOptions struct {
@@ -372,6 +386,7 @@ type cover struct {
 	main   bool
 	canvas Canvas
 	dead   bool // it could not be made a layer that only shows: it stays hidden (a cover that cannot let the mouse through must not stay up)
+	zMoves int  // the z-order moves made for Lift / Under (the stand-alone cover)
 }
 
 var (
@@ -588,6 +603,28 @@ func (o *Overlay) place(c *cover, s CoverSpec, w, h int) {
 	if c.owner == 0 {
 		after = hwndNoTopmost
 		zOK = true // place above non-topmost windows once; then respect changes in focus
+		pinned := exStyleOf(c.hwnd)&wsExTopmost != 0
+		switch {
+		case !c.shown && s.Seed != 0 && !s.Pin && !s.Lift:
+			after, zOK = s.Seed, false
+		case s.Pin: // asked for while one new window is put (a few seconds at most): not counted against coverZMoves
+			if !pinned {
+				after, zOK = hwndTopmost, false
+			}
+		case pinned: // out of the topmost band, which puts it above every window that is not topmost
+			after, zOK = hwndNoTopmost, false
+		case c.zMoves >= coverZMoves:
+		case s.Lift && !coverAtTop(c.hwnd):
+			// HWND_TOP leaves it under the foreground window (this process may not set the foreground): through the
+			// topmost band, made topmost and then not topmost, it is above every window that is not topmost
+			procSetWindowPos.Call(c.hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+			after, zOK = hwndNoTopmost, false
+		case !s.Lift && s.Under != 0 && !coverUnder(c.hwnd, s.Under):
+			after, zOK = s.Under, false
+		}
+		if !zOK && !s.Pin {
+			c.zMoves++
+		}
 	}
 	if c.shown && zOK && !rectChanged {
 		return
@@ -599,7 +636,13 @@ func (o *Overlay) place(c *cover, s CoverSpec, w, h int) {
 	if c.shown && zOK {
 		flags |= swpNoZOrder
 	}
-	procSetWindowPos.Call(c.hwnd, after, uintptr(int(s.Rect.Left)), uintptr(int(s.Rect.Top)), uintptr(w), uintptr(h), flags)
+	if r, _, _ := procSetWindowPos.Call(c.hwnd, after, uintptr(int(s.Rect.Left)), uintptr(int(s.Rect.Top)), uintptr(w), uintptr(h), flags); r == 0 && flags&swpNoZOrder == 0 {
+		// the z-order move was refused: shown (and moved) where it is, and no more moves of the stand-alone cover
+		procSetWindowPos.Call(c.hwnd, 0, uintptr(int(s.Rect.Left)), uintptr(int(s.Rect.Top)), uintptr(w), uintptr(h), flags|swpNoZOrder)
+		if c.owner == 0 {
+			c.zMoves = coverZMoves
+		}
+	}
 	c.shown = true
 	if rectChanged {
 		c.rect = s.Rect

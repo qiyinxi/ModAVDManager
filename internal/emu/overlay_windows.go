@@ -117,6 +117,7 @@ type overlayRun struct {
 	lastMaximized bool
 	place         *bootPlace        // the placing of the replacement window, once one shows
 	workAreas     func() []win.Rect // the displays' work areas (win.WorkAreas; tests replace it)
+	z             bootZ             // the main window's place in the z-order across a restart (overlay_zorder_windows.go)
 }
 
 func newOverlayRun(m *Manager, i int, log *logx.Logger, watch host.Process, round string) *overlayRun {
@@ -336,7 +337,9 @@ func (r *overlayRun) tick(o *win.Overlay) {
 	if out.Release && !r.released {
 		r.release(o)
 	}
-	if now.Sub(r.lastWindow) >= 100*time.Millisecond {
+	// while the emulator has no window or its new one is put back (overlay_zorder_windows.go), every tick: another window
+	// lifted over the boot screen is put back under it sooner
+	if now.Sub(r.lastWindow) >= 100*time.Millisecond || r.zBusy() {
 		r.maintain(o, now)
 	}
 	// the bar and the lines
@@ -375,7 +378,7 @@ func (r *overlayRun) maintain(o *win.Overlay, now time.Time) {
 	qp := r.qemu.Load()
 	if qp == nil {
 		if restarting && r.lastFrame.Width() > 0 {
-			o.Sync([]win.CoverSpec{{Rect: r.lastFrame, Main: true, Show: true}})
+			o.Sync([]win.CoverSpec{r.zDetached(win.CoverSpec{Rect: r.lastFrame, Main: true, Show: true}, o.CoverOf, now)})
 		} else {
 			o.Sync(nil)
 		}
@@ -406,6 +409,9 @@ func (r *overlayRun) maintain(o *win.Overlay, now time.Time) {
 				if to, sized, move := r.followMain(id, g, now, restarting); move {
 					win.MoveBootWindow(h, to, sized)
 				}
+				if restarting {
+					r.zMain(id, h, o.CoverOf(0), now)
+				}
 			} else if g.Minimized {
 				r.lastFrame = win.Rect{}
 			}
@@ -415,8 +421,10 @@ func (r *overlayRun) maintain(o *win.Overlay, now time.Time) {
 		}
 		specs = append(specs, spec)
 	}
-	if restarting && !mainVisible && r.lastFrame.Width() > 0 {
-		specs = append(specs, win.CoverSpec{Rect: r.lastFrame, Main: true, Show: true})
+	// no window, or the new one is not in the old one's z-order place yet (overlay_zorder_windows.go): the stand-alone
+	// cover stays up
+	if restarting && (!mainVisible || r.zPlacing()) && r.lastFrame.Width() > 0 {
+		specs = append(specs, r.zDetached(win.CoverSpec{Rect: r.lastFrame, Main: true, Show: true}, o.CoverOf, now))
 	}
 	o.Sync(specs)
 	if r.released || o.Quitting() || r.quitReq.Load() {
