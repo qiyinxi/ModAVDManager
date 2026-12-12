@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"modavd/internal/hostmem"
@@ -38,6 +39,7 @@ type bootMemoryBoot struct {
 	started  time.Time // the first record's time minus its boot_s, when known
 	samples  []hostmem.Sample
 	others   []hostmem.Others
+	topCPU   map[string]hostmem.CPUProcess
 }
 
 // readBootMemory reads the records of the boot watch logs in order (the .1 backup first); lines that are not JSON or
@@ -83,6 +85,17 @@ func readBootMemory(paths ...string) []*bootMemoryBoot {
 			if s := l.Memory; s != nil {
 				b := get(s.Instance, s.QemuPID, s.QemuCreated, at, s.BootS)
 				b.samples = append(b.samples, *s)
+				for _, p := range s.TopCPU {
+					if p.Name == "" || strings.ContainsAny(p.Name, "/\\:\r\n") {
+						continue
+					}
+					if b.topCPU == nil {
+						b.topCPU = map[string]hostmem.CPUProcess{}
+					}
+					if old, ok := b.topCPU[p.Name]; !ok || p.Percent > old.Percent {
+						b.topCPU[p.Name] = p
+					}
+				}
 			}
 			if o := l.Others; o != nil {
 				b := get(o.Instance, o.QemuPID, o.QemuCreated, at, o.BootS)
@@ -129,6 +142,22 @@ func bootMemoryText(boots []*bootMemoryBoot) []string {
 		if later := hostmem.Judge(b.samples, hostmem.DenseMinutes, -1); later.Samples > 0 {
 			out = append(out, fmt.Sprintf("  %d 分钟以后（只记变化大的和每 10 分钟一次）：%s", hostmem.DenseMinutes, later.Details()))
 		}
+		if len(b.topCPU) > 0 {
+			cpu := make([]hostmem.CPUProcess, 0, len(b.topCPU))
+			for _, p := range b.topCPU {
+				cpu = append(cpu, p)
+			}
+			slices.SortFunc(cpu, func(a, b hostmem.CPUProcess) int {
+				if a.Percent != b.Percent {
+					if a.Percent > b.Percent {
+						return -1
+					}
+					return 1
+				}
+				return strings.Compare(a.Name, b.Name)
+			})
+			out = append(out, "  宿主 CPU 前几名（采样最高）："+hostmem.CPUText(cpu[:min(len(cpu), 5)]))
+		}
 		for n, o := range b.others {
 			what := "开机时别的模拟器进程"
 			if n == 0 && o.BootS >= 5*60 {
@@ -141,3 +170,4 @@ func bootMemoryText(boots []*bootMemoryBoot) []string {
 	}
 	return out
 }
+
