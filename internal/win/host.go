@@ -36,6 +36,23 @@ type powerThrottlingState struct {
 	StateMask   uint32
 }
 
+// GetPriorityClass reads the process priority class after verifying its identity.
+func GetPriorityClass(p Process) (uint32, error) {
+	h, err := p.openRunning(processQueryLimitedInformation, "读取优先级")
+	if err != nil {
+		return 0, err
+	}
+	defer syscall.CloseHandle(h)
+	if procGetPriorityClassAPI.Find() != nil {
+		return 0, errs.New(errs.Unsupported, "这个 Windows 版本没有 GetPriorityClass")
+	}
+	class, _, callErr := procGetPriorityClassAPI.Call(uintptr(h))
+	if class == 0 {
+		return 0, errs.Wrap(errs.Internal, callErr, fmt.Sprintf("读取%s的优先级失败: %v", p.label(), callErr))
+	}
+	return uint32(class), nil
+}
+
 // DisableExecutionThrottling tells Windows never to throttle the execution speed of p (EcoQoS), visible or not:
 // SetProcessInformation(ProcessPowerThrottling) with EXECUTION_SPEED in the control mask and cleared in the state
 // mask. On hybrid processors the process is then scheduled as high QoS, which prefers the performance cores. An
@@ -436,3 +453,4 @@ func TickCount64() int64 {
 	r, _, _ := procGetTickCount64.Call()
 	return int64(r)
 }
+
