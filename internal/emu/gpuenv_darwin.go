@@ -9,6 +9,7 @@ import (
 )
 
 const hideRebar = "0"
+const mimallocPurgeDelay = "not-set"
 
 // MoltenVK exposes Apple unified memory as device-local and host-visible.
 // The PCIe ReBAR workaround would hide those guest-visible mapping flags.

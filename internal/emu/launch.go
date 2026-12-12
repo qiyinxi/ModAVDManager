@@ -276,8 +276,8 @@ func (m *Manager) launchPlanFor(ctx context.Context, inst *avd.Instance, setting
 	if added := append(slices.Clone(regionalEnv), settingsEnv...); len(added) > 0 {
 		extra = "，" + strings.Join(added, "，")
 	}
-	m.Log.Infof("启动 ModAVD 实例 %d（%s，%dp %d Hz，%d MB / %s 核，%s%s，ANDROID_EMU_VK_HIDE_REBAR=%s%s）: emulator %s",
-		i, mode, inst.Resolution(), inst.FPS(), memoryMB, cpu, balloon, card, hideRebar, extra, strings.Join(args, " "))
+	m.Log.Infof("启动 ModAVD 实例 %d（%s，%dp %d Hz，%d MB / %s 核，%s%s，ANDROID_EMU_VK_HIDE_REBAR=%s，MIMALLOC_PURGE_DELAY=%s%s）: emulator %s",
+		i, mode, inst.Resolution(), inst.FPS(), memoryMB, cpu, balloon, card, hideRebar, mimallocPurgeDelay, extra, strings.Join(args, " "))
 	env := append(append(regionalEnv, settingsEnv...), keymapLaunchEnv(m.Root, i, window)...)
 	return &launchPlan{args: args, env: env, logPath: logPath, memoryMB: memoryMB}, nil
 }
@@ -394,6 +394,8 @@ func (m *Manager) startEmulator(i int, plan *launchPlan) (host.Process, error) {
 //   - ANDROID_EMU_VK_HIDE_REBAR=1: the host's "device local + host visible" memory type (NVIDIA ReBAR) is reported to
 //     the guest as device local only. Endfield waited for write-combine drains on every vertex write there (title
 //     screen 14.6 -> 60 fps); games that never touch that memory are unaffected, emulators before mas-27 ignore it.
+//   - MIMALLOC_PURGE_DELAY=0: NVIDIA's WDDM Vulkan driver uses mimalloc for a large host arena. Freed pages are
+//     returned to the system immediately instead of remaining process commit until the purge delay expires.
 //
 // Darwin keeps unified memory host-visible and does not inject the NVIDIA cache
 // settings. The backend keeps the last environment entry for each name, using

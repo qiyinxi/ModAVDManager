@@ -127,6 +127,7 @@ func TestEmulatorEnv(t *testing.T) {
 	// a user's own values must not win
 	t.Setenv("android_emu_vk_hide_rebar", "0")
 	t.Setenv("__GL_SHADER_DISK_CACHE_PATH", `C:\elsewhere`)
+	t.Setenv("MIMALLOC_PURGE_DELAY", "123")
 	t.Setenv("MODAVD_THEME", "dark") // what the emulator gets is the saved choice, not whatever this process inherited
 	local := testutil.TempDir(t)
 	t.Setenv("LOCALAPPDATA", local) // where the theme is saved (theme.json): nothing there yet
@@ -144,6 +145,7 @@ func TestEmulatorEnv(t *testing.T) {
 		"__GL_SHADER_DISK_CACHE_PATH":         filepath.Join(dir, "shader-cache"),
 		"__GL_SHADER_DISK_CACHE_SKIP_CLEANUP": "1",
 		"ANDROID_EMU_VK_HIDE_REBAR":           "1",
+		"MIMALLOC_PURGE_DELAY":                "0",
 		"MODAVD_CLI":                          exe,
 		"MODAVD_ROOT":                         dir,
 		"MODAVD_INSTANCE_INDEX":               "3",
