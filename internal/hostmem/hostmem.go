@@ -38,22 +38,30 @@ const (
 // Sample is one memory sample of the boot watch. A pointer or empty string is a value that could not be read. The
 // increments are since the previous sample, IntervalS seconds before (0: the first sample, no increments).
 type Sample struct {
-	Instance     int     `json:"instance"`
-	QemuPID      uint32  `json:"qemu_pid"`
-	QemuCreated  uint64  `json:"qemu_created"`
-	BootS        int64   `json:"boot_s"` // seconds since the emulator process started
-	CommitMB     uint64  `json:"commit_mb"`
-	WorkingSetMB uint64  `json:"ws_mb"`
-	System       *System `json:"system,omitempty"`
-	IntervalS    int64   `json:"interval_s,omitempty"`
-	PageFaults   *uint64 `json:"faults,omitempty"`      // qemu, soft and hard
-	HardFaults   *uint64 `json:"hard_faults,omitempty"` // qemu, from disk
-	PagesIn      *uint64 `json:"pages_in,omitempty"`    // the computer, read from disk for hard faults
-	PagesOut     *uint64 `json:"pages_out,omitempty"`   // the computer, written out to disk
-	Window       string  `json:"window,omitempty"`
-	Power        string  `json:"power,omitempty"`
-	BatteryPct   *int    `json:"battery_pct,omitempty"`
-	Saver        bool    `json:"saver,omitempty"`
+	Instance     int          `json:"instance"`
+	QemuPID      uint32       `json:"qemu_pid"`
+	QemuCreated  uint64       `json:"qemu_created"`
+	BootS        int64        `json:"boot_s"` // seconds since the emulator process started
+	CommitMB     uint64       `json:"commit_mb"`
+	WorkingSetMB uint64       `json:"ws_mb"`
+	System       *System      `json:"system,omitempty"`
+	IntervalS    int64        `json:"interval_s,omitempty"`
+	PageFaults   *uint64      `json:"faults,omitempty"`      // qemu, soft and hard
+	HardFaults   *uint64      `json:"hard_faults,omitempty"` // qemu, from disk
+	PagesIn      *uint64      `json:"pages_in,omitempty"`    // the computer, read from disk for hard faults
+	PagesOut     *uint64      `json:"pages_out,omitempty"`   // the computer, written out to disk
+	Window       string       `json:"window,omitempty"`
+	Power        string       `json:"power,omitempty"`
+	BatteryPct   *int         `json:"battery_pct,omitempty"`
+	Saver        bool         `json:"saver,omitempty"`
+	TopCPU       []CPUProcess `json:"top_cpu,omitempty"`
+}
+
+// CPUProcess is one of the busiest host processes during the sample interval.
+// Only the executable name and its share of total host CPU are retained.
+type CPUProcess struct {
+	Name    string  `json:"name"`
+	Percent float64 `json:"host_cpu_pct"`
 }
 
 // System is the computer's memory at a Sample, in MB.
@@ -124,6 +132,24 @@ func OthersKey(list []Other) string {
 	}
 	sort.Strings(names)
 	return strings.Join(names, "\n")
+}
+
+// CPUText renders the bounded top-process list for a human-readable log line.
+func CPUText(list []CPUProcess) string {
+	if len(list) == 0 {
+		return "没有可读到的进程"
+	}
+	parts := make([]string, 0, len(list))
+	for _, p := range list {
+		if p.Name == "" || strings.ContainsAny(p.Name, "/\\:\r\n") {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s %.2f %%", p.Name, p.Percent))
+	}
+	if len(parts) == 0 {
+		return "没有可读到的进程"
+	}
+	return strings.Join(parts, "；")
 }
 
 // The judgement's lines.
@@ -353,3 +379,4 @@ func pct(a, b uint64) uint64 {
 	}
 	return a * 100 / b
 }
+
