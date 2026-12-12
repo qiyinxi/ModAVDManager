@@ -29,7 +29,8 @@ func TestBootMemory(t *testing.T) {
 		Instance: 0, QemuPID: 100, QemuCreated: 1, BootS: 40, CommitMB: 5000, WorkingSetMB: 2500, System: sys(20000, 40000, 9000)}})
 	// the boot that matters: trimmed at minute 2 while the commit charge is at the limit
 	samples := []hostmem.Sample{
-		{BootS: 43, CommitMB: 5790, WorkingSetMB: 2728, System: sys(33116, 34842, 4324), Window: hostmem.WindowForeground, Power: hostmem.PowerAC},
+		{BootS: 43, CommitMB: 5790, WorkingSetMB: 2728, System: sys(33116, 34842, 4324), Window: hostmem.WindowForeground, Power: hostmem.PowerAC,
+			TopCPU: []hostmem.CPUProcess{{Name: "qemu-system-x86_64.exe", Percent: 48.25}, {Name: "MaaCore.exe", Percent: 12.5}}},
 		{BootS: 103, CommitMB: 5800, WorkingSetMB: 4191, System: sys(34500, 37086, 3360), IntervalS: 60, HardFaults: u64(800), PagesIn: u64(2000), Window: hostmem.WindowForeground, Power: hostmem.PowerAC},
 		{BootS: 163, CommitMB: 5810, WorkingSetMB: 907, System: sys(35300, 37086, 3601), IntervalS: 60, HardFaults: u64(12000), PagesIn: u64(40000), Window: hostmem.WindowBackground, Power: hostmem.PowerAC},
 		{BootS: 3000, CommitMB: 9000, WorkingSetMB: 1243, System: sys(36000, 38126, 900), IntervalS: 60, Window: hostmem.WindowMinimized, Power: hostmem.PowerBattery},
@@ -69,6 +70,7 @@ func TestBootMemory(t *testing.T) {
 			"电脑从盘换入最多每分钟 40000 页（开机后 2 分钟），窗口在前台 2 次、在后台 1 次",
 		"  30 分钟以后（只记变化大的和每 10 分钟一次）：1 次采样，qemu 工作集最高 1243 MB，之后最低 1243 MB（开机后 50 分钟），" +
 			"电脑可用物理内存最低 900 MB（开机后 50 分钟），提交最高到上限的 94 %（开机后 50 分钟），提交上限变大 1 次（页面文件扩容），窗口最小化 1 次，用电池 1 次",
+		"  宿主 CPU 前几名（采样最高）：qemu-system-x86_64.exe 48.25 %；MaaCore.exe 12.50 %",
 		"  开机时别的模拟器进程：MuMuVMMHeadless.exe（MuMu）提交 6625 MB、工作集 3000 MB",
 		"  开机后 40 分钟别的模拟器进程变成：没有认得出的",
 		"  判断：没看出宿主内存紧张",
@@ -101,3 +103,4 @@ func hasBootMemoryLine(lines []string, s string) bool {
 	}
 	return false
 }
+
