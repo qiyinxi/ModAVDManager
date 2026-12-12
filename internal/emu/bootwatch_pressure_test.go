@@ -4,6 +4,7 @@ package emu
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -274,3 +275,21 @@ func TestBootWatchWindowAndPower(t *testing.T) {
 		}
 	}
 }
+
+func TestBootWatchTopCPU(t *testing.T) {
+	var st pressureState
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	created := uint64(7)
+	if got := st.topCPU(t0, []host.ProcessCounters{{PID: 10, Name: "qemu-system-x86_64.exe", Created: created, CPUTime: 100}}); got != nil {
+		t.Fatalf("first snapshot = %+v, want nil", got)
+	}
+	got := st.topCPU(t0.Add(time.Minute), []host.ProcessCounters{
+		{PID: 10, Name: "qemu-system-x86_64.exe", Created: created, CPUTime: 100 + uint64(runtime.NumCPU())*60*10000000/2},
+		{PID: 11, Name: "MaaCore.exe", Created: 8, CPUTime: uint64(runtime.NumCPU()) * 60 * 10000000 / 4},
+		{PID: 12, Name: `C:\private\game.exe`, Created: 9, CPUTime: uint64(runtime.NumCPU()) * 60 * 10000000 / 8},
+	})
+	if len(got) != 1 || got[0].Name != "qemu-system-x86_64.exe" || got[0].Percent < 49 || got[0].Percent > 51 {
+		t.Fatalf("top CPU = %+v, want qemu near 50%% and no new processes", got)
+	}
+}
+
