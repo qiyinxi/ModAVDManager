@@ -4,7 +4,9 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"mime/multipart"
@@ -14,23 +16,55 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
-	"modavd/internal/adb"
 	"modavd/internal/emu"
 	"modavd/internal/errs"
+	"modavd/internal/root"
+	"modavd/internal/testutil"
 )
+
+// TestManagerBackendSerial: the real backend counts the serial of the screenshot from the root's port plan.
+func TestManagerBackendSerial(t *testing.T) {
+	dir := testutil.TempDir(t)
+	meta := `{"portBase": 21000, "adbServerPort": 21099, "scriptAdbServerPort": 21098}`
+	if err := os.WriteFile(filepath.Join(dir, root.MetadataFile), []byte(meta), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := root.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := managerBackend{emu.New(r, nil)}
+	if got := b.Serial(6); got != "emulator-21060" {
+		t.Errorf("Serial(6) = %s", got)
+	}
+	if got := b.RootInfo().PortBase; got != 21000 {
+		t.Errorf("RootInfo().PortBase = %d", got)
+	}
+}
 
 func TestScreenshot(t *testing.T) {
 	h := newHarness(t, nil)
 	h.f.put(3, emu.StatusOnline)
-	png := append(append([]byte{}, pngSignature...), []byte("IHDR rest of the image")...)
-	h.f.mu.Lock()
-	h.f.shot = adb.Result{Code: 0, Stdout: png}
-	h.f.shotDelay = 150 * time.Millisecond
-	h.f.mu.Unlock()
+	frame := sharedFrame{pixels: []byte{12, 34, 56, 0}, width: 1, height: 1, stride: 4}
+	want, err := frame.png(rotation0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	h.s.frame = func(_, serial string, _ uint32, _ func(sharedFrame) bool) (sharedFrame, error) {
+		if serial != "emulator-21030" {
+			return sharedFrame{}, errors.New("no frame for " + serial)
+		}
+		frame := frame
+		frame.number = uint32(calls.Add(1))
+		time.Sleep(150 * time.Millisecond)
+		return frame, nil
+	}
 
 	// five viewers at once share one capture
 	var wg sync.WaitGroup
@@ -48,43 +82,38 @@ func TestScreenshot(t *testing.T) {
 	}
 	wg.Wait()
 	for _, b := range bodies {
-		if !bytes.Equal(b, png) {
+		if !bytes.Equal(b, want) {
 			t.Fatalf("screenshot body %q", b)
 		}
 	}
-	if n := h.f.adbCalls.Load(); n != 1 {
+	if n := calls.Load(); n != 1 {
 		t.Fatalf("%d captures for five concurrent requests", n)
 	}
-	// a capture younger than 300 ms is served again
-	expect(t, h.do("GET", "/api/instances/3/screenshot", nil), 200, nil)
-	if n := h.f.adbCalls.Load(); n != 1 {
-		t.Fatalf("fresh capture not reused (%d captures)", n)
+	// Cards reuse a recent capture. Live requests sample shared memory again immediately.
+	resp := h.do("GET", "/api/instances/3/screenshot", nil)
+	before := resp.Header.Get("X-Shot-Frame")
+	expect(t, resp, 200, nil)
+	resp = h.do("GET", "/api/instances/3/screenshot?after="+before, nil)
+	if id := resp.Header.Get("X-Shot-Frame"); id == "" || id == before || calls.Load() != 2 {
+		t.Fatalf("live screenshot: old ID=%q, new ID=%q, captures=%d", before, id, calls.Load())
 	}
-	time.Sleep(shotReuse + 50*time.Millisecond)
-	expect(t, h.do("GET", "/api/instances/3/screenshot", nil), 200, nil)
-	if n := h.f.adbCalls.Load(); n != 2 {
-		t.Fatalf("stale capture reused (%d captures)", n)
-	}
-
-	// adb output that is no PNG
-	h.f.mu.Lock()
-	h.f.shot = adb.Result{Code: 0, Stdout: []byte("/system/bin/sh: screencap: not found\r\n")}
-	h.f.shotDelay = 0
-	h.f.mu.Unlock()
-	time.Sleep(shotReuse + 50*time.Millisecond)
-	expectError(t, h.do("GET", "/api/instances/3/screenshot", nil), 500, errs.Internal)
-
-	// not booted: 409; unknown instance: 404
-	h.f.mu.Lock()
-	h.f.shot = adb.Result{Code: 1, Out: "error: device 'emulator-20040' not found"}
-	h.f.mu.Unlock()
+	expect(t, resp, 200, nil)
 	expectError(t, h.do("GET", "/api/instances/4/screenshot", nil), http.StatusConflict, errs.Busy)
 	expectError(t, h.do("GET", "/api/instances/8/screenshot", nil), http.StatusNotFound, errs.NotFound)
+}
+
+func setFrameSize(s *server, width, height int) {
+	frame := sharedFrame{pixels: make([]byte, width*height*4), width: width, height: height, stride: width * 4}
+	s.frame = func(string, string, uint32, func(sharedFrame) bool) (sharedFrame, error) { return frame, nil }
+	s.readDisplayRotation = func(_ context.Context, _ int, _ string, publish func(displayRotation)) {
+		publish(rotation0)
+	}
 }
 
 func TestInputValidation(t *testing.T) {
 	h := newHarness(t, nil)
 	h.f.put(3, emu.StatusOnline)
+	setFrameSize(h.s, 1280, 720)
 
 	ok := map[string]string{
 		`{"type":"tap","x":100,"y":200}`:      "input tap 100 200",
@@ -199,7 +228,7 @@ func TestLogTail(t *testing.T) {
 }
 
 func TestTailLinesLimits(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	p := filepath.Join(dir, "big.log")
 	var b bytes.Buffer
 	// ~180-byte lines: 1 MB holds fewer than maxLogLines of them, so the byte cap is what cuts
@@ -247,11 +276,31 @@ func TestOpenFolders(t *testing.T) {
 	expectError(t, h.do("POST", "/api/open", `{"what":"instance"}`), 400, errs.Usage)
 	expectError(t, h.do("POST", "/api/open", `{"what":"instance","index":5}`), 400, errs.InvalidArgument)
 	expectError(t, h.do("POST", "/api/open", `{"what":"desktop"}`), 400, errs.InvalidArgument)
+	// the project page: a fixed address, never one the page names
+	expectError(t, h.do("POST", "/api/open", `{"what":"homepage","url":"https://example.invalid/"}`), 400, errs.Usage)
+	expect(t, h.do("POST", "/api/open", `{"what":"homepage"}`), 200, nil)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	want := []string{r.Dir, r.LogsDir(), inst}
+	want := []string{r.Dir, r.LogsDir(), inst, "https://github.com/ModAVD/ModAVD"}
 	if strings.Join(h.opened, "|") != strings.Join(want, "|") {
 		t.Fatalf("opened %v, want %v", h.opened, want)
+	}
+}
+
+func TestOpenFolderHostErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"ordinary", errors.New("test open failed"), http.StatusInternalServerError, errs.Internal},
+		{"unsupported", errs.New(errs.Unsupported, "test open unsupported"), http.StatusUnprocessableEntity, errs.Unsupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, func(opt *Options) { opt.openPath = func(string) error { return tc.err } })
+			expectError(t, h.do("POST", "/api/open", `{"what":"root"}`), tc.status, tc.code)
+		})
 	}
 }
 
@@ -270,7 +319,7 @@ func multipartBody(t *testing.T, field, name, content string) ([]byte, string) {
 }
 
 func TestInstallUpload(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := testutil.TempDir(t)
 	t.Setenv("TMP", tmp)
 	t.Setenv("TEMP", tmp)
 	h := newHarness(t, nil)
@@ -344,5 +393,33 @@ func TestCheckCached(t *testing.T) {
 	expect(t, h.do("GET", "/api/check?refresh=1", nil), 200, &res)
 	if n := h.f.checks.Load(); n != 2 {
 		t.Fatalf("refresh=1 did not check again (%d)", n)
+	}
+}
+
+// Next-boot settings must neither scale nor reject taps in the still-running guest.
+func TestInputUsesLiveDisplayAfterPresetChange(t *testing.T) {
+	for _, dimensions := range [][2]int{{1920, 1080}, {1280, 720}, {1080, 1920}, {720, 1280}} {
+		t.Run(fmt.Sprint(dimensions), func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.f.put(3, emu.StatusOnline)
+			h.f.mu.Lock()
+			in := h.f.instances[3]
+			in.Config.Width, in.Config.Height = 720, 1280
+			if dimensions[0] <= 1280 && dimensions[1] <= 1280 {
+				in.Config.Width, in.Config.Height = 1920, 1080
+			}
+			h.f.instances[3] = in
+			setFrameSize(h.s, dimensions[0], dimensions[1])
+			h.f.mu.Unlock()
+			x, y := dimensions[0]-1, dimensions[1]-1
+			expect(t, h.do("POST", "/api/instances/3/input", fmt.Sprintf(`{"type":"tap","x":%d,"y":%d}`, x, y)), 200, nil)
+			h.f.mu.Lock()
+			got := h.f.shells[len(h.f.shells)-1]
+			h.f.mu.Unlock()
+			if want := fmt.Sprintf("input tap %d %d", x, y); got != want {
+				t.Fatalf("%s, want %s", got, want)
+			}
+			expectError(t, h.do("POST", "/api/instances/3/input", fmt.Sprintf(`{"type":"tap","x":%d,"y":0}`, dimensions[0])), 400, errs.InvalidArgument)
+		})
 	}
 }

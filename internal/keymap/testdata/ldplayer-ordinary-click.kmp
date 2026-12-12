@@ -1,0 +1,27 @@
+{
+  "keyboardMappings": [
+    {
+      "class": "ClassKeyboardCurve",
+      "data": {
+        "key": 49,
+        "secondKey": 0,
+        "curve": [
+          { "x": 2500, "y": 7000, "timing": 0 },
+          { "x": 2500, "y": 7000, "timing": 15 },
+          { "x": 2500, "y": 7000, "timing": 31 }
+        ],
+        "extraData": "",
+        "hintOffset": { "x": 800, "y": 400 }
+      }
+    },
+    { "class": "ClassKeyboardMacros", "data": { "key": 50, "macros": "touch 120 350" } }
+  ],
+  "configInfo": {
+    "version": 0,
+    "packageNameType": 0,
+    "packageNamePattern": "org.example.game",
+    "resolutionType": 1,
+    "resolutionPattern": { "width": 1280, "height": 720 }
+  },
+  "keyboardConfig": { "discType": 0, "cancelKey": 0, "cancelMode": 0, "extraData": "", "mouseScrollType": 0, "cursor": "" }
+}

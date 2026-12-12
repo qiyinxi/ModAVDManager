@@ -1,0 +1,6 @@
+{
+  "CreateHealthMonitor（0x%x）原字节不符: %s": "CreateHealthMonitor (0x%x): original bytes do not match: %s",
+  "不在可执行段里": "Not in an executable segment",
+  "客体图形库 libandroidemu sha256 %s 不是预期版本": "Guest graphics library libandroidemu sha256 %s is not the expected version",
+  "改完的客体图形库 libandroidemu sha256 %s 不是预期值": "Patched guest graphics library libandroidemu sha256 %s is not the expected value"
+}

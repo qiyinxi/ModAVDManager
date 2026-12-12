@@ -1,0 +1,18 @@
+{
+  "info": { "is_joystick": false, "transparent_keyboard": true },
+  "keymaps": [
+    {
+      "type": "Click",
+      "key": { "device": "keyboard", "scan_code": 16, "text": "Q", "virtual_key": 81 },
+      "rel_work_position": { "rel_x": 0.25, "rel_y": 0.7 },
+      "icon": { "description": "Example", "rel_position": { "rel_x": 0.1, "rel_y": 0.1 } }
+    },
+    {
+      "type": "Macro",
+      "key": { "device": "keyboard", "scan_code": 30, "text": "A", "virtual_key": 65 },
+      "press_actions": ["keyboard_press:158"],
+      "release_actions": ["keyboard_release:158"]
+    }
+  ],
+  "param": {}
+}

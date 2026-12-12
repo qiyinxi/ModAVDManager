@@ -3,8 +3,12 @@
 package emu
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"modavd/internal/avd"
 )
 
 // `su 0 sh mas-wifi-fastpath.sh status` with the rule in place (adb output has CRLF on the host).
@@ -60,19 +64,33 @@ func TestFastpathReport(t *testing.T) {
 }
 
 func TestIdlepollReport(t *testing.T) {
-	status := "disk: vdc\r\nwatchers: 3456 \r\nloops: \r\n"
+	status := "disk: vdc\r\nwatchers: 3456 \r\nmax: 2\r\nloops: \r\n"
 	warn, msg := idlepollReport(1, "", status)
-	if warn || msg != "实例 1 密集读写加速: 守护已起（pid 3456，数据盘 vdc）" {
+	if warn || msg != "实例 1 密集读写加速: 守护已起（pid 3456，数据盘 vdc，忙等上限 2）" {
 		t.Errorf("running: %v %q", warn, msg)
 	}
 	warn, msg = idlepollReport(1, "", "disk: \nwatchers: 3456\n")
-	if warn || msg != "实例 1 密集读写加速: 守护已起（pid 3456，数据盘 ?）" {
+	if warn || msg != "实例 1 密集读写加速: 守护已起（pid 3456，数据盘 ?，忙等上限 每个 vCPU 一个）" {
 		t.Errorf("no disk: %v %q", warn, msg)
 	}
 	started := "mas-idlepoll: no stat for the data disk 'x', not watching"
 	warn, msg = idlepollReport(1, started+"\n", "disk: x\nwatchers: \nloops: \n")
 	if !warn || msg != "实例 1 密集读写加速没起来: "+started+" / disk: x\nwatchers: \nloops:" {
 		t.Errorf("down: %v %q", warn, msg)
+	}
+}
+
+func TestGuestPollsItself(t *testing.T) {
+	// what `cat /sys/devices/system/cpu/cpuidle/current_driver` prints: acpi_idle with the _CST table, none without
+	for driver, want := range map[string]bool{
+		"acpi_idle\n": true, "acpi_idle\r\n": true, " acpi_idle ": true,
+		"none\n": false, "": false, "haltpoll\n": false, "intel_idle\n": false,
+		"cat: /sys/devices/system/cpu/cpuidle/current_driver: No such file or directory\n": false,
+		"acpi_idle2\n": false,
+	} {
+		if got := guestPollsItself(driver); got != want {
+			t.Errorf("guestPollsItself(%q) = %v, want %v", driver, got, want)
+		}
 	}
 }
 
@@ -104,6 +122,75 @@ func TestBalloonState(t *testing.T) {
 		b, cur, ok := balloonState(c.out, 9)
 		if b != c.bound || cur != c.current || ok != c.ok {
 			t.Errorf("balloonState(%q) = %q %q %v", c.out, b, cur, ok)
+		}
+	}
+}
+
+func TestBootRotationUsesRunningCanvas(t *testing.T) {
+	inst := &avd.Instance{Dir: t.TempDir(), Config: mustIni("hw.lcd.width=1280\nhw.lcd.height=720")}
+	path := filepath.Join(inst.Dir, "hardware-qemu.ini")
+	for _, tc := range []struct {
+		width, height, initial string
+		want                   int
+	}{
+		{"720", "1280", "portrait", 0},  // config.ini already describes the next boot
+		{"1280", "720", "landscape", 3}, // wide canvas, portrait requested at launch
+	} {
+		hw := "hw.lcd.width = " + tc.width + "\nhw.lcd.height = " + tc.height + "\nhw.initialOrientation = " + tc.initial
+		if err := os.WriteFile(path, []byte(hw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := bootUserRotation(inst, avd.OrientationPortrait); got != tc.want {
+			t.Errorf("%sx%s: got %d, want %d", tc.width, tc.height, got, tc.want)
+		}
+	}
+}
+
+func TestUserRotationFor(t *testing.T) {
+	for _, tc := range []struct {
+		orientation         string
+		width, height, want int
+	}{
+		{"portrait", 720, 1280, 0},
+		{"landscape", 720, 1280, 1},
+		{"portrait", 1280, 720, 3},
+		{"landscape", 1280, 720, 0},
+	} {
+		if got := userRotationFor(tc.orientation, tc.width, tc.height); got != tc.want {
+			t.Errorf("%s on %dx%d: got %d, want %d", tc.orientation, tc.width, tc.height, got, tc.want)
+		}
+	}
+}
+
+func TestSetupOrientationPolicy(t *testing.T) {
+	m, i := opsTestInstance(t)
+	copyTestExe(t, m.Root.AdbExe())
+	startFake(t, m.Root.AdbExe(), "server", m.Root.AdbServerPort())
+	t.Setenv(fakeAdbEnv, "client")
+	for _, tc := range []struct {
+		orientation, rotation, fixed string
+	}{
+		{avd.OrientationPortrait, "3", "disabled"},
+		{avd.OrientationLandscape, "0", "enabled"},
+	} {
+		if _, err := avd.Update(m.Root, i, avd.UpdateOptions{Orientation: &tc.orientation}); err != nil {
+			t.Fatal(err)
+		}
+		logPath := filepath.Join(t.TempDir(), "adb.log")
+		t.Setenv(fakeAdbLogEnv, logPath)
+		inst, err := avd.Get(m.Root, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.setupOrientation(t.Context(), inst, tc.orientation)
+		log, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"wm user-rotation lock " + tc.rotation, "wm fixed-to-user-rotation " + tc.fixed} {
+			if !strings.Contains(string(log), want) {
+				t.Errorf("%s: missing %q in %s", tc.orientation, want, log)
+			}
 		}
 	}
 }

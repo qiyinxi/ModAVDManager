@@ -1,7 +1,8 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" translate="no">
 <head>
 <meta charset="utf-8">
+<meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'">
 <meta name="color-scheme" content="light dark">
@@ -9,24 +10,27 @@
 <link rel="icon" href="/assets/modavd.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/icon-32.png">
 <link rel="stylesheet" href="/app.css">
+<script src="/js/window-ui.js"></script>
 <script type="module" src="/js/app.js"></script>
 </head>
 <body>
 <header class="top">
   <div class="brand">
-    <img src="/assets/icon-48.png" width="28" height="28" alt="">
-    <span class="brand-name">ModAVD</span>
+    <button class="brand-link" id="brandLink" type="button" disabled>
+      <img src="/assets/icon-48.png" width="28" height="28" alt="">
+      <span class="brand-name">ModAVD</span>
+    </button>
     <span class="brand-ver" id="ver" hidden></span>
   </div>
   <div class="tools">
-    <button class="tchip" id="rootChip" type="button" title="在资源管理器里打开模拟器目录">
-      <span data-icon="folder"></span><span class="tchip-path" id="rootPath"><span class="sk sk-text"></span></span>
+    <button class="tchip" id="compChip" type="button" aria-haspopup="dialog">
+      <span data-icon="puzzle"></span><span class="lbl" data-t="">组件</span>
     </button>
-    <button class="tchip" id="checkChip" type="button" aria-haspopup="dialog">
-      <span data-icon="shield"></span><span class="lbl">电脑检查</span><span class="sep" aria-hidden="true"></span><span class="st loading" id="checkState">检查中…</span>
+    <button class="tchip" id="feedbackChip" type="button" aria-haspopup="dialog" aria-label="问题反馈" title="问题反馈">
+      <span data-icon="feedback"></span><span class="lbl" data-t="">问题反馈</span>
     </button>
-    <button class="tchip" id="actBtn" type="button" aria-haspopup="dialog">
-      <span data-icon="pulse"></span><span class="lbl">活动</span><span class="badge" id="actBadge" hidden></span>
+    <button class="tchip" id="updChip" type="button" aria-haspopup="dialog">
+      <span data-icon="gear"></span><span class="lbl" data-t="">设置</span><span class="badge upd-dot" id="updBadge" hidden></span>
     </button>
     <div class="iseg" id="themeSeg" role="radiogroup" aria-label="外观">
       <button type="button" role="radio" data-v="system" title="跟随系统" aria-label="跟随系统"><span data-icon="auto"></span></button>
@@ -34,22 +38,27 @@
       <button type="button" role="radio" data-v="dark" title="深色" aria-label="深色"><span data-icon="moon"></span></button>
     </div>
   </div>
+  <div class="window-controls" id="windowControls" aria-label="窗口控制">
+    <button id="windowMinimize" type="button" title="最小化" aria-label="最小化"><span aria-hidden="true">&#xE921;</span></button>
+    <button id="windowMaximize" type="button" title="最大化" aria-label="最大化"><span aria-hidden="true">&#xE922;</span></button>
+    <button id="windowClose" type="button" title="关闭" aria-label="关闭"><span aria-hidden="true">&#xE8BB;</span></button>
+  </div>
 </header>
 
-<div class="reconnect" id="reconnect" role="status" hidden><span class="spin"></span><span id="reconnectText">正在重新连接…</span><button class="link-btn" id="reconnectBtn" type="button" hidden>重新连接</button></div>
+<div class="reconnect" id="reconnect" role="status" hidden><span class="spin"></span><span id="reconnectText" data-t="">正在重新连接…</span><button class="link-btn" id="reconnectBtn" type="button" hidden data-t="">重新连接</button></div>
 
 <main class="main">
-  <div id="banner" hidden></div>
   <section aria-labelledby="instTitle">
     <div class="section-head">
-      <h1 id="instTitle">实例</h1>
+      <h1 id="instTitle" data-t="">实例</h1>
       <span class="count" id="instCount"></span>
       <div class="summary" id="summary"></div>
       <div class="iseg view-seg" id="viewSeg" role="radiogroup" aria-label="显示方式">
         <button type="button" role="radio" data-v="card" title="卡片" aria-label="卡片"><span data-icon="cards"></span></button>
         <button type="button" role="radio" data-v="list" title="列表" aria-label="列表"><span data-icon="rows"></span></button>
       </div>
-      <button class="btn btn-primary" id="createBtn" type="button"><span data-icon="plus"></span>新建实例</button>
+      <button class="btn btn-secondary" id="deleteManyBtn" type="button" hidden><span data-icon="trash"></span><span data-t="">批量删除</span></button>
+      <button class="btn btn-primary" id="createBtn" type="button"><span data-icon="plus"></span><span data-t="">新建实例</span></button>
     </div>
     <div class="grid" id="grid" aria-live="off"></div>
     <div id="emptyBox" hidden>
@@ -68,10 +77,10 @@
             <rect class="art-knot" x="11.4" y="6.9" width="5.2" height="5.2" rx="2"/>
           </g>
         </svg>
-        <h2>还没有实例</h2>
-        <p>实例是一台独立的安卓模拟器，每台可以登录一个游戏账号挂机。</p>
-        <p class="small">首次开机会做初始化，约 1&#8288;–&#8288;2 分钟。</p>
-        <button class="btn btn-primary" id="emptyCreate" type="button"><span data-icon="plus"></span>新建第一台实例</button>
+        <h2 data-t="">还没有实例</h2>
+        <p data-t="">实例是一台独立的安卓模拟器，每台可以登录一个游戏账号挂机。</p>
+        <p class="small" data-t="">新建时会在后台开机做完初始化再关机，一般要几分钟。</p>
+        <button class="btn btn-primary" id="emptyCreate" type="button"><span data-icon="plus"></span><span data-t="">新建第一台实例</span></button>
       </div>
       <div class="empty" id="failState" hidden></div>
     </div>

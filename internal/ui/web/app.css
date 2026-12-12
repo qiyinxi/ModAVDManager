@@ -234,12 +234,14 @@ h1, h2, h3, p { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
 :focus { outline: none; }
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* the focus ring only for keyboard use (html.kbd, set in app.js): WebView2 focuses a dialog's first control on open and gives\n   the focus back to the opener on close, which a mouse user saw as an error frame. :where keeps the specificity of the old\n   global rule, so the rules below that turn it off still win. */
+:where(html.kbd) :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 ::selection { background: var(--accent-tint-2); }
 .num { font-variant-numeric: tabular-nums; }
 .muted { color: var(--text-3); }
 .spacer { flex: 1; }
-.sr-only {
+/* the card view's status label (.pill) is for screen readers only, in every state: the screen says it (the list view shows it) */
+.sr-only, .grid:not(.is-list) .pill {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
@@ -328,12 +330,11 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--td); flex: none; }
 .pill.tone-warn::before { animation: pulse 1.6s ease-in-out infinite; }
+/* the 开机失败 / 新建失败 label of a card: it opens 问题反馈 at the task */
+.pill-link { cursor: pointer; }
+.pill-link:hover { box-shadow: inset 0 0 0 1px var(--td); }
+html.kbd .pill-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-.chip-s {
-  display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
-  border-radius: 6px; background: var(--sunken); color: var(--text-2);
-  font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums;
-}
 
 .bar { position: relative; height: 4px; border-radius: 2px; background: var(--bar-track); overflow: hidden; }
 .bar > i {
@@ -373,6 +374,11 @@ button { -webkit-tap-highlight-color: transparent; }
 /* the native spinner would sit on top of 「GB」; arrow keys still step the value */
 .with-suffix .input::-webkit-inner-spin-button, .with-suffix .input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .suffix { position: absolute; right: 12px; color: var(--text-3); font-size: 13px; pointer-events: none; }
+/* the boss key: the input that takes a key combination, its clear button and the warning when another program has it */
+.bosskey { display: flex; align-items: center; gap: 6px; }
+.bosskey .input { width: 200px; caret-color: transparent; cursor: pointer; }
+.bk-warn { display: inline-flex; color: var(--warn-dot); cursor: help; }
+.bk-warn .ic { width: 18px; height: 18px; }
 
 .seg {
   display: inline-flex; gap: 2px; padding: 3px; flex-wrap: wrap;
@@ -388,7 +394,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .seg label:hover span { color: var(--text); }
 .seg input:checked + span { background: var(--seg-on); color: var(--text); box-shadow: var(--shadow-seg); }
-.seg input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+html.kbd .seg input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 .checkbox { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; user-select: none; }
 .checkbox input {
@@ -398,7 +404,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .checkbox input:checked { background: var(--accent-text) var(--tick) center / 14px no-repeat; border-color: var(--accent-text); }
 .checkbox.danger input:checked { background-color: var(--danger); background-image: var(--tick-w); border-color: var(--danger); }
-.checkbox input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+html.kbd .checkbox input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* ---- header ----------------------------------------------------------------------------------------------- */
 
@@ -414,12 +420,33 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: none; }
 .brand img { width: 28px; height: 28px; border-radius: 7px; box-shadow: 0 1px 2px rgba(40, 20, 15, .25); }
+.brand-link { display: flex; align-items: center; gap: 10px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: default; }
+.brand-link:not(:disabled) { cursor: pointer; border-radius: 7px; }
+.brand-link:not(:disabled):hover .brand-name { text-decoration: underline; }
+html.kbd .brand-link:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 3px; }
 .brand-name { font-size: 15px; font-weight: 600; letter-spacing: .01em; }
 .brand-ver {
   padding: 2px 8px; border-radius: 6px; background: var(--ver-bg);
   color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums;
 }
 .tools { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+.window-controls { display: none; align-self: stretch; margin-right: calc(-1 * max(var(--page-pad), calc((100% - var(--page-max)) / 2 + var(--page-pad)))); }
+.wails-window .window-controls { display: flex; }
+.wails-window .top { -webkit-app-region: drag; app-region: drag; }
+.wails-window .top .tools, .wails-window .top .brand-link, .wails-window .window-controls { -webkit-app-region: no-drag; app-region: no-drag; }
+.window-controls button {
+  display: grid; place-items: center; width: 46px; height: 56px; padding: 0;
+  border: 0; background: transparent; color: var(--text-2); font: 16px/1 'Segoe Fluent Icons', 'Segoe MDL2 Assets', sans-serif;
+  cursor: pointer; transition: background-color .15s ease, color .15s ease;
+}
+.window-controls button:hover { background: var(--surface-2); color: var(--text); }
+.window-controls button:active { background: var(--line); }
+.window-controls button:last-child:hover { background: #c42b1c; color: #fff; }
+.window-controls button:last-child:active { background: #8b1a10; color: #fff; }
+.wails-window #windowMinimize { --wails-non-client-region: minimize; }
+.wails-window #windowMaximize { --wails-non-client-region: maximize; }
+.wails-window #windowClose { --wails-non-client-region: close; }
 
 .tchip {
   display: inline-flex; align-items: center; gap: 8px; min-width: 0;
@@ -431,17 +458,22 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .tchip:hover { background: var(--surface-2); border-color: var(--line-2); color: var(--text); }
 .tchip > .ic { color: var(--text-3); }
-.tchip-path { overflow: hidden; text-overflow: ellipsis; max-width: 260px; font-variant-numeric: tabular-nums; }
-.tchip .st { display: inline-flex; align-items: center; gap: 6px; color: var(--tf); }
-.tchip .st::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--td); }
-.tchip .st.loading::before { display: none; }
-.tchip .st.loading { color: var(--text-3); }
-.tchip .sep { width: 1px; height: 14px; background: var(--line-2); }
 .badge {
   display: inline-grid; place-items: center;
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
   background: var(--accent); color: var(--on-accent);
   font-size: 12px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+}
+
+/* 组件 while the root cannot boot, 问题反馈 while a failure has not been seen (ModAVD/ModAVD#381: no banner on the main
+   page, no failure box under the cards): the error colour, and a red glow that comes and goes once a second around the
+   chip (the chip itself stays put); reduced motion keeps only the red. One look for both. */
+.tchip.is-alarm { color: var(--err); border-color: var(--err-dot); animation: chip-alarm 1s ease-in-out infinite; }
+.tchip.is-alarm > .ic { color: var(--err); }
+.tchip.is-alarm:hover { background: var(--err-bg); border-color: var(--err); color: var(--err); }
+@keyframes chip-alarm {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--err-dot) 0%, transparent); }
+  50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--err-dot) 55%, transparent), 0 0 16px 4px color-mix(in srgb, var(--err-dot) 60%, transparent); }
 }
 
 /* icon radios: the theme toggle and 卡片 / 列表 */
@@ -513,6 +545,7 @@ button { -webkit-tap-highlight-color: transparent; }
   width: 100%; height: 100%; object-fit: cover; user-select: none;
   opacity: 0; transition: opacity .25s var(--ease);
 }
+.shot.portrait { object-fit: contain; background: #000; }
 .screen.has-shot .shot { opacity: 1; }
 
 .ph {
@@ -560,50 +593,104 @@ button { -webkit-tap-highlight-color: transparent; }
   padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer;
 }
 .screen.has-shot .peek { display: flex; }
-.peek-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 8px 12px; border-radius: 999px;
-  background: rgba(22, 13, 10, .62); color: #FDEFDC; font-size: 12px;
+.peek .ic {
+  width: 28px; height: 28px; padding: 6px; border-radius: 999px;
+  background: rgba(22, 13, 10, .62); color: #FDEFDC;
   backdrop-filter: blur(6px);
   opacity: 0; transform: translateY(4px);
   transition: opacity .16s var(--ease), transform .16s var(--ease);
 }
-.peek:hover .peek-chip, .peek:focus-visible .peek-chip { opacity: 1; transform: none; }
-.peek:focus-visible { outline-offset: -3px; }
-.screen.busy .peek-chip { display: none; }
+.screen:hover .peek .ic, .screen:focus-visible .peek .ic { opacity: 1; transform: none; }
+.screen:focus-visible { outline-offset: -3px; }
+.screen.busy .peek .ic { display: none; }
+.screen[role="button"] { cursor: pointer; }
+.screen[aria-disabled="true"] { cursor: default; }
+.ph-tile > .ic { width: 25px; height: 25px; color: var(--ph-num); }
 
 .card-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 4px 0; flex: 1; }
 .card-head { display: flex; align-items: flex-start; gap: 12px; }
 .card-titles { flex: 1; min-width: 0; }
 .card-title { font-size: 15px; font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-sub, .card-cfg { color: var(--text-3); font-size: 12px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.card-cfg { margin-top: -8px; } /* sits right under the sub line, across the full width (not beside the pill) */
+.card-meta { display: flex; align-items: center; gap: 8px; margin-top: -4px; }
+.card-cfg { flex: 1; min-width: 0; }
+.card-cfg > [aria-hidden] { display: block; overflow: hidden; text-overflow: ellipsis; }
 .card-lmsg, .card-lbar { display: none; }
 .card-head .pill { margin-top: 1px; }
-
-.adb {
-  display: flex; align-items: center; gap: 8px;
-  height: 30px; padding: 0 2px 0 10px;
-  border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--surface-2);
+/* the title and, when 按应用走代理 is on, its mark (a button: it opens the dialog) */
+.card-tline { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.card-tline .card-title { min-width: 0; }
+/* Card view: the name takes the rest of the title line, so the marks sit at its right end. The status label is out of the
+   flow in every state; the head keeps a fixed height (23px), so the card is the same height in every state. The list
+   view's title is a grid cell: its marks follow the name. */
+.grid:not(.is-list) .card-head { gap: 8px; min-height: 23px; }
+.grid:not(.is-list) .card-tline .card-title { flex: 1; }
+.grid:not(.is-list) .card-actions { display: none; }
+.grid:not(.is-list) .card-body { gap: 4px; }
+.grid:not(.is-list) .card-meta { margin-top: 0; }
+.grid:not(.is-list) .card-cfg { line-height: 1.25; }
+.grid:not(.is-list) .card-meta .act-more { width: 18px; height: 18px; border-radius: 5px; }
+/* Marks after the instance name in the card's title line: one rule for all of them, kept in cards.js next to where they are
+   built (the same text is there).
+   Every mark is a single glyph in an 18px cell with a 1px --line-2 frame (inset box-shadow, radius 5px) and no background colour: exactly one capital
+   letter (14px, 600, 10px cap height, 4px above and below at 1x) or one icon in it, whose ink is 10px too (y 4–14). The colour is --text-2
+   (--tf for the adb tag and for a proxy mark in tone-warn / tone-err). The two marks that are buttons (cat head, A) darken their frame to --text-3 on hover. No words and no second letter; what a mark means goes in its
+   title and aria-label. Today: cat head = 按应用走代理, G = Google Play 商店,
+   K = KernelSU, monitor with a slash = 无头 (headless), A = copy the ADB address.
+   Always-there marks come first, marks that follow the run state come last, so one appearing never pushes the others.
+   In the card view they are at the right end of the title line. The card view shows no status label in any state (the
+   screen says it: the picture, 未开机, the progress, 开机失败 / 新建失败); the label is for screen readers only (.sr-only).
+   The card view is the title and one config line: a new state is another single glyph or a hover text, not a word
+   and not a line. The cat head is the only mark that is a button (it opens the proxy dialog) and the only one that
+   can have a state colour (--tf from .tone-*; the icon only, never a background), and only when something is wrong (tone-warn, tone-err): while the
+   proxy works it looks like the others; the others are static. */
+.pmark, .smark, .kmark, .hmark {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 18px; height: 18px; padding: 0; border: 0; border-radius: 5px;
+  background: none; color: var(--text-2); box-shadow: inset 0 0 0 1px var(--line-2);
 }
-.adb-label { color: var(--text-3); font-size: 12px; font-weight: 600; letter-spacing: .06em; }
-.adb-addr { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
-
-.notes { display: flex; flex-direction: column; gap: 4px; }
-.notes:empty { display: none; }
-.note {
-  display: flex; align-items: flex-start; gap: 8px;
-  padding: 6px 4px 6px 8px; border-radius: var(--r-ctl);
-  background: var(--tb); color: var(--tf); font-size: 12px; line-height: 1.5;
+.pmark { cursor: pointer; }
+.pmark.tone-warn, .pmark.tone-err { color: var(--tf); }
+.pmark:hover { box-shadow: inset 0 0 0 1px var(--text-3); } /* the two marks that are buttons: the frame darkens on hover */
+html.kbd .pmark:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* every mark is 10px of ink (the capital height of the 14px letters), y 4–14 of the 18px box: the monitor drawing is 12.5px tall at 16px,
+   so it is drawn at 12.83px; the cat head is 11.04px tall at 16px, so it is drawn at 14.5px (the same centre). */
+.pmark .ic { width: 14.5px; height: 14.5px; }
+.hmark .ic { width: 12.83px; height: 12.83px; }
+.smark, .kmark { font-size: 14px; font-weight: 600; line-height: 1; }
+/* A letter is centred on its capitals, not on its line box: the font leaves more room above the capitals than below the
+   baseline, so a flex-centred G sat low. font-size-adjust fixes the capital height at 10px whatever the font
+   (a 14px size scaled to cap-height 10/14), text-box trims the line to cap height and baseline, and the 4px padding
+   leaves 4px below. The two letters become blocks (the A of the ADB tag is the same, in its own rule below) because text-box does not reach the anonymous box inside a flex
+   container. A browser without either property keeps the flex centring above. */
+@supports (text-box: trim-both cap alphabetic) and (font-size-adjust: cap-height 0.7) {
+  .smark, .kmark {
+    display: block; text-align: center;
+    font-size: 14px; font-size-adjust: cap-height 0.7143;
+    padding-top: 4px;
+    text-box: trim-both cap alphabetic;
+  }
 }
-.note > .ic { width: 14px; height: 14px; margin-top: 2px; color: var(--td); }
-.note.tone-err > .ic, .note.tone-warn > .ic { color: var(--tf); }
-.note-main { flex: 1; min-width: 0; padding-right: 4px; }
-.note-text { margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.note-adv { color: var(--text-2); }
-.note-links { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 2px; }
-.note .link-btn { color: inherit; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
-.note .icon-btn.sm { width: 22px; height: 22px; margin: -2px 0; color: inherit; }
+/* the card view is the title and one config line: the status line (diagnostics mode) is the list view's */
+.grid:not(.is-list) .card-sub { display: none; }
+
+.adb-tag {
+  display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; padding: 0;
+  border: 0; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--line-2);
+  background: none; color: var(--tf); font-family: inherit;
+  cursor: pointer;
+  font-size: 14px; font-weight: 600; line-height: 1;
+}
+@supports (text-box: trim-both cap alphabetic) and (font-size-adjust: cap-height 0.7) {
+  .adb-tag {
+    display: block; text-align: center;
+    font-size-adjust: cap-height 0.7143;
+    text-box: trim-both cap alphabetic; /* a button centres its 10px of cap height itself: 4px above and below, so no padding-top here */
+  }
+}
+.adb-tag:hover { box-shadow: inset 0 0 0 1px var(--text-3); }
+.adb { display: none; }
+.adb-addr { color: var(--text-2); white-space: nowrap; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 .card-actions { display: flex; align-items: center; gap: 4px; padding: 10px 4px 4px; margin-top: auto; }
 
@@ -616,7 +703,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .is-list .card {
   display: grid; align-items: center; align-content: center;
   grid-template-columns: 84px minmax(0, 1fr) 200px 190px 86px auto 32px;
-  grid-template-areas: "pill title cfg adb power view more" "pill sub cfg adb power view more" ". notes notes notes notes notes notes";
+  grid-template-areas: "pill title cfg adb power view more";
   column-gap: 16px; min-height: 56px; padding: 8px 12px 8px 16px;
   border: 0; border-top: 1px solid var(--line); border-radius: 0;
   background: transparent; box-shadow: none;
@@ -624,25 +711,20 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .is-list .card:first-child { border-top: 0; }
 .is-list .card:hover { background: var(--hover); box-shadow: none; }
-.is-list .screen, .is-list .adb-label, .is-list .card-actions .spacer { display: none; }
-.is-list .card-body, .is-list .card-head, .is-list .card-titles, .is-list .card-actions { display: contents; }
+.is-list .screen, .is-list .adb-tag, .is-list .card-actions .spacer { display: none; }
+.is-list .card-body, .is-list .card-head, .is-list .card-meta, .is-list .card-actions { display: contents; }
 .is-list .pill { grid-area: pill; justify-self: start; margin: 0; }
-.is-list .card-title { grid-area: title; align-self: end; }
-.is-list .card-sub { grid-area: sub; align-self: start; }
+.is-list .card-titles { grid-area: title; }
 .is-list .card-cfg { grid-area: cfg; margin: 0; }
-.is-list .adb { grid-area: adb; height: auto; padding: 0; gap: 4px; border: 0; background: none; }
-.is-list .adb-addr { flex: 0 1 auto; font-size: 12px; color: var(--text-2); }
+.is-list .adb { grid-area: adb; display: flex; align-items: center; gap: 4px; }
 .is-list .act-power { grid-area: power; }
 .is-list .act-view { grid-area: view; }
 .is-list .act-more { grid-area: more; }
-.is-list .notes { grid-area: notes; margin-top: 4px; }
-.is-list .note { padding: 4px 4px 4px 8px; }
-.is-list .note-text { -webkit-line-clamp: 1; }
 .is-list .card.is-busy .card-sub:not(.card-lmsg) { display: none; }
 .is-list .card.is-busy .card-lmsg { display: block; }
 /* a boot with known progress: a short bar under the name column (an indeterminate one adds nothing to the spinner) */
 .is-list .card.is-busy .card-lbar {
-  display: block; position: absolute; grid-column: 2 / 3; grid-row: 1 / 3;
+  display: block; position: absolute; grid-area: title;
   left: 0; right: auto; top: auto; bottom: -5px; width: min(100%, 240px); height: 3px;
 }
 .is-list .card.is-busy .card-lbar.indet { display: none; }
@@ -658,7 +740,6 @@ button { -webkit-tap-highlight-color: transparent; }
 .sk-line { height: 12px; }
 .sk-title { height: 16px; width: 46%; }
 .sk-sub { height: 12px; width: 64%; margin-top: -2px; }
-.sk-adb { height: 30px; }
 .sk-btn { height: 32px; width: 86px; border-radius: var(--r-ctl) !important; }
 .sk-text { display: inline-block; width: 64px; height: 12px; vertical-align: middle; }
 .is-list .skel { display: flex; align-items: center; gap: 16px; }
@@ -691,24 +772,9 @@ button { -webkit-tap-highlight-color: transparent; }
 .art-knot { fill: #D9574A; }
 .art-dot { fill: var(--ph-dot); }
 
-/* banner */
-#banner { scroll-margin-top: 72px; }
-.banner {
-  display: flex; align-items: flex-start; gap: 16px;
-  margin-top: 20px; padding: 16px 20px;
-  border: 1px solid color-mix(in srgb, var(--err-dot) 30%, var(--line)); border-radius: var(--r-card);
-  background: linear-gradient(color-mix(in srgb, var(--err-dot) 7%, transparent), color-mix(in srgb, var(--err-dot) 7%, transparent)), var(--surface);
-  box-shadow: var(--shadow-1);
-}
+/* the red tile of the error state (实例列表读不出来) */
 .banner-ic { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--err-dot); color: var(--on-err-dot); flex: none; }
 .banner-ic .ic { width: 18px; height: 18px; }
-.banner-main { flex: 1; min-width: 0; }
-.banner h2 { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
-.banner p { color: var(--text-2); overflow-wrap: anywhere; }
-.banner-more { margin-top: 6px; color: var(--text-3); font-size: 13px; }
-.banner-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.banner-missing { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; }
-.banner-missing .chip-s { background: var(--surface); }
 
 .advice {
   display: flex; align-items: flex-start; gap: 8px;
@@ -750,6 +816,7 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
 
 .menu {
   position: fixed; z-index: 900; min-width: 196px; padding: 6px;
+  max-width: calc(100vw - 16px);
   border: 1px solid var(--line-2); border-radius: var(--r-card);
   background: var(--raised); box-shadow: var(--shadow-3);
   animation: menu-in .14s var(--ease);
@@ -758,18 +825,18 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
 .menu.up { transform-origin: bottom right; }
 .menu-item {
   display: flex; align-items: center; gap: 10px;
-  width: 100%; height: 32px; padding: 0 10px;
+  width: 100%; min-height: 32px; padding: 4px 10px;
   border: 0; border-radius: 8px; background: transparent; color: var(--text);
-  font-size: 13px; font-weight: 400; text-align: left; white-space: nowrap; cursor: pointer;
+  font-size: 13px; font-weight: 400; text-align: left; cursor: pointer;
 }
 .menu-item > .ic { color: var(--text-3); }
 .menu-item:hover, .menu-item:focus-visible { background: var(--hover); outline: none; }
-.menu-item:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+html.kbd .menu-item:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
 .menu-item[aria-disabled="true"] { color: var(--text-3); opacity: .55; cursor: default; }
 .menu-item[aria-disabled="true"]:hover { background: transparent; }
 .menu-item.danger, .menu-item.danger > .ic { color: var(--err); }
 .menu-item.danger:hover { background: var(--err-bg); }
-.menu-hint { margin-left: auto; padding-left: 16px; color: var(--text-3); font-size: 12px; }
+.menu-hint { margin-left: auto; padding-left: 16px; color: var(--text-3); font-size: 12px; text-align: right; }
 .menu-sep { height: 1px; margin: 4px; background: var(--line); }
 
 /* ---- dialogs ---------------------------------------------------------------------------------------------- */
@@ -802,6 +869,15 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
   padding: 12px 20px 12px 24px; border-top: 1px solid var(--line); background: var(--surface-2);
 }
 .dlg-foot .left { margin-right: auto; }
+.keymap-profiles { display: grid; gap: 12px; }
+fieldset.keymap-profiles { border: 0; padding: 0; margin: 0 0 16px; min-width: 0; }
+.keymap-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.keymap-view { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.keymap-view label, .keymap-profiles > label:has(input[type="text"], select) { display: grid; gap: 4px; }
+.vendor-keymap-report { max-height: 240px; overflow: auto; }
+.vendor-keymap-report table { width: 100%; border-collapse: collapse; }
+.vendor-keymap-report :is(th, td) { text-align: left; vertical-align: top; padding: 6px; border-bottom: 1px solid var(--line); }
+.vendor-keymap-report thead th { position: sticky; top: 0; background: var(--surface); }
 .foot-note { margin-right: auto; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 .drawer {
@@ -825,6 +901,14 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
 .fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 24px; row-gap: 16px; align-items: start; }
 .f-label { padding-top: 6px; color: var(--text-2); font-size: 14px; font-weight: 400; white-space: nowrap; }
 .f-ctl { min-width: 0; }
+.select-row { grid-column: 1 / -1; display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 8px 24px; }
+.select-controls { container-type: inline-size; }
+.select-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.select-grid > label { display: grid; gap: 4px; min-width: 0; color: var(--text-2); font-size: 12px; }
+.select-grid .select { min-width: 0; padding-right: 26px; }
+@container (min-width: 296px) {
+  .select-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.25fr); }
+}
 .f-hint { margin-top: 6px; color: var(--text-3); font-size: 12px; line-height: 1.5; }
 .f-hint b { color: var(--text); font-weight: 400; font-variant-numeric: tabular-nums; }
 .f-err { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--err); font-size: 12px; line-height: 1.5; }
@@ -865,46 +949,188 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
 /* check: anchored at the top, so the panel's top edge stays put when the result replaces the skeleton (a fixed
    height would leave a large blank once the passed items fold away) */
 .dlg-check { --w: 640px; --top: clamp(24px, 6vh, 56px); height: min(760px, calc(100vh - 48px)); margin: var(--top) auto auto; max-height: calc(100vh - var(--top) - 24px); }
-.check-sum { display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 12px 16px; margin-bottom: 8px; border-radius: var(--r-card); background: var(--tb); }
+/* the manager's own update */
+/* 组件, 问题反馈, 设置: the sections apart by their small titles and the space, no line between them */
+.manager-section + .manager-section { margin-top: 28px; }
+.manager-section > .sec-title { margin-top: 0; }
+.dlg-update { --w: 560px; }
+.game-import-body { display: grid; gap: 12px; }
+.game-import-body > .f-hint { margin: 0; }
+.game-resource-tree { margin-inline-start: 1rem; overflow-wrap: anywhere; }
+.game-resource-tree summary { cursor: pointer; padding-block: .25rem; }
+.game-resource-folder { display: flex; align-items: baseline; gap: .4rem; }
+.dlg-update .dlg-body { display: grid; gap: 12px; }
+.upd-panel { display: grid; gap: 12px; }
+.dlg-manager-settings { --w: 660px; height: auto; }
+.dlg-manager-settings .fields { grid-template-columns: 9rem minmax(0, 1fr); align-items: center; }
+.dlg-manager-settings .f-label { padding-top: 0; }
+.dlg-manager-settings .select { width: 100%; }
+.usage:not(:empty) { margin-top: 12px; padding: 12px 16px; border-radius: 8px; background: var(--sunken); font-variant-numeric: tabular-nums; }
+.usage-row, .usage summary { padding-block: 4px; overflow-wrap: anywhere; }
+.usage-row { display: flex; justify-content: space-between; gap: 8px; }
+.usage-row > span { flex: none; }
+.usage > .usage-row:first-child { font-weight: 600; }
+.usage > .usage-row:nth-child(2) { margin-bottom: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.usage details { margin-inline-start: 1em; color: var(--text-2); }
+.usage summary { cursor: pointer; }
+.usage summary span { float: right; margin-inline-start: 8px; }
+.usage details .usage-row { margin-inline-start: 1.2em; }
+.usage-warning { color: var(--danger); }
+.upd-source-choice { grid-column: 2; }
+.upd-version { font-variant-numeric: tabular-nums; }
+.upd-actions, .upd-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.upd-inline .input { flex: 1; min-width: min(100%, 12rem); }
+.upd-root { flex-wrap: nowrap; }
+.upd-root .diag-path { margin: 0; flex: 1; min-width: 0; }
+.upd-root .btn { flex: none; }
+.upd-progress { display: grid; gap: 8px; }
+.upd-progress[hidden] { display: none; }
+.upd-progress progress { width: 100%; accent-color: var(--bar-fill); }
+.upd-progress [role="status"] { white-space: pre-line; }
+@media (max-width: 540px) {
+  .dlg-manager-settings .fields { grid-template-columns: minmax(0, 1fr); }
+  .upd-source-choice { grid-column: 1; }
+}
+.upd-dot { background: var(--err); min-width: 8px; height: 8px; padding: 0; }
+/* 按应用走代理 */
+.dlg-proxy { --w: 520px; }
+.p-intro { margin: 0 0 16px; color: var(--text-2); font-size: 13px; }
+.p-loading { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 13px; }
+.p-mono { font-family: var(--mono); font-size: 13px; }
+.p-switch { padding-top: 6px; }
+.p-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.p-probe { display: flex; align-items: flex-start; gap: 6px; color: var(--tf); }
+.p-probe.tone-info { color: var(--text-2); }
+.p-probe > .ic { flex: none; width: 14px; height: 14px; margin-top: 2px; }
+.p-note { display: block; color: var(--text-3); }
+.p-apps { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-card); overflow: hidden; }
+.p-app { align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); }
+.p-app:first-child { border-top: 0; }
+.p-app:hover { background: var(--hover); }
+.p-app input { margin: 0; }
+.p-app-main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.p-app-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-app-pkg { color: var(--text-3); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.p-empty { margin: 0; padding: 12px; color: var(--text-3); font-size: 13px; }
+.p-add { display: flex; gap: 8px; margin-top: 12px; }
+.p-add .input { flex: 1; min-width: 0; }
+.p-add .btn { flex: none; height: 34px; }
+.p-count.tone-err { color: var(--err); }
+.p-gms { margin: 16px 0 0; }
+.p-state { margin-bottom: 0; }
+.diag-launch { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.diag-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; }
+.diag-head strong { font-size: 14px; font-weight: 600; }
+.diag-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.diag-running { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; color: var(--text-2); font-size: 13px; }
+.diag-running .btn { margin-left: auto; }
+.diag-path { margin: 10px 0 0; color: var(--text-2); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.diag-privacy { white-space: pre-line; }
+.diag-sections { margin: 10px 0 0; padding-left: 20px; font-size: 12px; }
+.diag-license { max-height: min(52vh, 460px); white-space: pre-wrap; }
+.diag-config { max-height: min(58vh, 520px); white-space: pre-wrap; }
+.diag-state { margin: 10px 0 0; color: var(--tf, var(--text-2)); font-size: 13px; overflow-wrap: anywhere; }
+/* the license dialog: source first, then where the text came from and the text */
+.diag-license-body { display: flex; flex-direction: column; gap: 12px; padding-top: 8px; }
+.diag-license-body .fields { row-gap: 12px; }
+.diag-license-body .form-error { margin-top: 0; }
+.diag-license-body .form-error > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.diag-license-body .form-error > .btn { flex: none; }
+/* 组件 (ModAVD/ModAVD#381): one way each to group, to say a state and to fold.
+   - group: a bordered, rounded list, one row per thing, a hairline between rows (the first row's line hides under the
+     group's border: the ::before pulls everything up by that pixel, overflow clips it);
+   - state: the pill at the right end of a row, nothing else (no icons, no coloured words);
+   - fold: fold.js, a row with the chevron at its right end, pointing up once open. */
+.group { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-card); overflow: hidden; }
+.group::before { content: ""; margin-bottom: -1px; }
+.group + .group { margin-top: 8px; }
+.row { padding: 10px 12px; border-top: 1px solid var(--line); }
+html.kbd .group .row:focus-visible, html.kbd .fold-head:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
+.row-title { min-width: 0; color: var(--text); font-size: 14px; overflow-wrap: anywhere; }
+/* what a row found and what to do: all of it (an item that did not pass says what to do, and that is the point of the
+   row); a passed item, folded away in 其余 N 项已通过, keeps to three lines */
+.row-desc { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.passed .row-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.pill.is-still::before { animation: none; }
+.fold > summary { list-style: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold-head { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 13px; cursor: pointer; user-select: none; }
+.fold-head:hover { background: var(--hover); color: var(--text); }
+.fold-head > .pill { margin-left: auto; }
+.fold-chev { flex: none; width: 16px; height: 16px; margin-left: auto; color: var(--text-3); transition: transform var(--t) var(--ease); }
+.fold-head > .pill + .fold-chev { margin-left: 0; }
+.fold-head:hover > .fold-chev { color: var(--text); }
+.fold[open] > .fold-head > .fold-chev { transform: rotate(180deg); }
+.fold-body { display: flex; flex-direction: column; gap: 8px; padding: 0 12px 12px; }
+
+.check-sum { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 12px 16px; margin-bottom: 12px; border-radius: var(--r-card); background: var(--tb); }
 .check-sum > .sk-row { flex: 1; margin: 0; }
-.check-sum > .ic { width: 22px; height: 22px; color: var(--tf); }
+.check-sum > .ic { flex: none; width: 22px; height: 22px; color: var(--tf); }
 .check-sum strong { display: block; font-size: 15px; font-weight: 600; color: var(--text); }
 .check-sum span { color: var(--text-2); font-size: 13px; }
+/* all passed: the verdict only, no coloured block (the page's emphasis is for what keeps it from booting) */
+.check-sum.tone-ok { min-height: 0; gap: 8px; padding: 0 2px; background: none; }
+.check-sum.tone-ok > .ic { width: 18px; height: 18px; }
+.check-sum.tone-ok strong { font-size: 14px; font-weight: 400; }
 .check-list { list-style: none; margin: 0; padding: 0; }
-.check-item { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 12px; padding: 12px 2px; border-top: 1px solid var(--line); }
-.check-item:first-child { border-top: 0; }
-.ci-ic { padding-top: 1px; color: var(--tf); }
-.ci-ic .ic { width: 20px; height: 20px; }
-.ci-title { display: flex; align-items: center; gap: 8px; color: var(--text); }
-.ci-reason { margin-top: 2px; color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
-.ci-state { padding-top: 2px; color: var(--tf); font-size: 12px; white-space: nowrap; }
-.passed { border-top: 1px solid var(--line); }
-.passed summary {
-  display: flex; align-items: center; gap: 12px; padding: 12px 2px; cursor: pointer; list-style: none;
-  color: var(--text-2); font-size: 13px; border-radius: var(--r-ctl);
-}
-.passed summary::-webkit-details-marker { display: none; }
-.passed summary > .ic:first-child { width: 20px; height: 20px; margin: 0 1px; color: var(--td); }
-.passed summary > .ic:last-child { color: var(--text-3); transition: transform var(--t) var(--ease); }
-.passed summary:hover { color: var(--text); }
-.passed[open] summary > .ic:last-child { transform: rotate(180deg); }
-.passed .check-item:first-child { border-top: 1px solid var(--line); }
-.comps { margin-top: 8px; border: 1px solid var(--line); border-radius: var(--r-card); }
-.comps summary {
-  display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: pointer; list-style: none;
-  color: var(--text-2); font-size: 13px; border-radius: var(--r-card);
-}
-.comps summary::-webkit-details-marker { display: none; }
-.comps summary .ic { transition: transform var(--t) var(--ease); color: var(--text-3); }
-.comps[open] summary .ic { transform: rotate(180deg); }
-.comps summary .muted { font-weight: 400; }
-.comp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 13px; }
+.check-list.skel .sk-row { height: 22px; margin: 10px 12px; padding: 0; border: 0; }
+.check-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 2px; }
+.check-item .row-desc { grid-column: 1 / -1; }
+.check-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 8px; margin-top: 6px; }
+.check-when { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.fold-head .muted { font-size: 13px; }
+.comp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: center; color: var(--text); font-size: 13px; }
 .comp-row .v { color: var(--text-3); font-variant-numeric: tabular-nums; }
+/* 补全组件, the last row of 必需组件: what it does and the button; the running fetch; the last failure */
+.comp-fetch { display: flex; flex-direction: column; gap: 8px; }
+.comp-fetch .form-error, .comp-fetch .diag-running { margin: 0; overflow-wrap: anywhere; }
+.fetch-go { display: flex; align-items: center; gap: 12px; }
+.fetch-go .row-desc { flex: 1; min-width: 0; color: var(--text-3); font-size: 12px; }
+.fetch-go .btn { flex: none; }
+/* 可选组件: Google Play 商店服务 and KernelSU, each a row of that list that unfolds to what it is and its buttons */
+.opt-list:empty::before { content: attr(data-empty); display: block; padding: 10px 12px; color: var(--text-3); font-size: 13px; }
+/* the rows that do not fold keep their pills under the folding rows' ones (chevron 16px + gap 8px) */
+.opt-list .comp-row { padding-right: 36px; }
+.store-note { margin: 0; color: var(--text-2); font-size: 13px; }
+.opt-row .diag-running, .store-opt .diag-running { margin: 0; overflow-wrap: anywhere; }
+.opt-row .form-error, .store-opt .form-error { margin: 0; }
+.ksu-files { margin: 0; padding-left: 20px; font-size: 13px; }
+.ksu-files:empty { display: none; }
+.store-opt { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.store-choose .f-hint, .store-own { margin-left: 28px; }
+.store-choose .checkbox input:disabled { opacity: .5; cursor: default; }
+/* 批量删除 (ModAVD#240): the instances to tick */
+.pick-list { display: grid; gap: 10px; margin: 12px 0 16px; }
+.export-instances { max-height: 9rem; overflow-y: auto; }
+.pick-list .checkbox input:disabled { opacity: .5; cursor: default; }
+.pick-list .muted { margin-left: auto; font-size: 13px; }
+/* 导出日志: the instances folded to one line of what is ticked (the fold of 组件, fold.js, in a list of its own) */
+.export-pick { margin: 12px 0 16px; }
+.export-pick .fold-head { color: var(--text); }
+.export-pick .export-sum { min-width: 0; overflow-wrap: anywhere; }
+.export-pick .pick-list { margin: 0; padding: 12px; border-top: 1px solid var(--line); }
+.store-own { margin-top: 6px; }
+.store-own .btn { margin-left: -10px; }
+.store-state { margin: 0; color: var(--tf); font-size: 13px; overflow-wrap: anywhere; }
+/* 补全 / 移除 Google Play 商店 on an instance */
+.dlg-store { --w: 480px; }
+.store-q { color: var(--text-2); margin-bottom: 12px; }
+.store-q strong { color: var(--text); font-weight: 400; }
+.dlg-store .note-box, .opt-row .note-box { margin-bottom: 0; }
+.dlg-store .note-box + .note-box { margin-top: 8px; }
+/* 复制 GSF ID: the ID in both spellings and where to register it */
+.dlg-gsf { --w: 520px; }
+.gsf-steps { margin: 16px 0 0; padding-left: 20px; color: var(--text-2); font-size: 13px; line-height: 1.7; }
+.gsf-steps .mono { color: var(--text); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.gsf-steps .icon-btn.sm { margin-left: 4px; vertical-align: middle; }
+.gsf-note { margin: 12px 0 0; color: var(--text-3); font-size: 12px; }
 .sk-row { height: 40px; margin: 10px 0; }
 
 /* activity */
 .jobs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .job { padding: 12px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--inset); }
+/* the row 问题反馈 was opened at (a card's 开机失败 / 新建失败 label, the glowing chip): marked while the dialog is open */
+.job.is-target { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .job-head { display: flex; align-items: center; gap: 10px; }
 .job-ic { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--sunken); color: var(--text-2); flex: none; }
 .job-ic .ic { width: 17px; height: 17px; }
@@ -918,7 +1144,9 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
 .job-msg span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-err { margin-top: 12px; padding: 8px 12px; border-radius: var(--r-ctl); background: var(--err-bg); }
 .job-err strong { display: block; color: var(--err); font-weight: 400; font-size: 13px; overflow-wrap: anywhere; }
-.job-err .advice { background: var(--surface); }
+.job-adv { margin-top: 2px; color: var(--text-2); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.job-links { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; }
+.job-links .link-btn { font-size: 13px; }
 .job-res { margin-top: 8px; color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
 .job-warn { list-style: none; margin: 8px 0 0; padding: 8px 12px; border-radius: var(--r-ctl); background: var(--warn-bg); color: var(--warn); font-size: 12px; }
 .job-warn li { display: flex; gap: 8px; align-items: flex-start; }
@@ -926,12 +1154,11 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
 .job-warn .ic { width: 14px; height: 14px; margin-top: 3px; }
 .job-acts { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .job-acts .muted { font-size: 12px; }
-.job details { margin-top: 10px; }
-.job summary { display: inline-flex; align-items: center; gap: 4px; color: var(--text-3); font-size: 12px; cursor: pointer; list-style: none; border-radius: 4px; }
-.job summary::-webkit-details-marker { display: none; }
-.job summary .ic { width: 14px; height: 14px; transition: transform var(--t) var(--ease); }
-.job details[open] summary .ic { transform: rotate(180deg); }
-.job details .loglines { margin-top: 8px; max-height: 180px; }
+/* 过程: the fold of 组件 (fold.js), the card's last row */
+.job > .job-log { margin: 12px -12px -12px; }
+.job-log > .fold-head { padding: 8px 12px; }
+.job-log:not([open]) > .fold-head { border-radius: 0 0 var(--r-card) var(--r-card); }
+.job-log .loglines { margin: 0 12px 12px; max-height: 180px; }
 .act-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 48px 12px; text-align: center; color: var(--text-2); }
 .act-empty .ic { width: 28px; height: 28px; color: var(--text-3); margin-bottom: 6px; }
 .act-empty .muted { font-size: 13px; }
@@ -941,7 +1168,7 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
   border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--code-bg);
   font-family: var(--mono); font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.loglines:empty::before { content: "暂无消息"; color: var(--text-3); font-family: var(--font); }
+.loglines:empty::before { content: attr(data-empty); color: var(--text-3); font-family: var(--font); }
 /* ordinary lines are quiet; only warnings and errors keep a colour */
 .ll { display: block; color: var(--text-2); }
 .ll-t { color: var(--text-3); margin-right: 8px; }
@@ -952,7 +1179,9 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
 /* viewer: the dialog hugs the 16:9 frame (no side bands), the keys sit in the title row */
 .dlg-viewer { --w: min(1180px, calc((100vh - 176px) * 16 / 9 + 40px)); }
 .dlg-viewer .dlg-body { padding: 0 20px 20px; overflow: hidden; scrollbar-gutter: auto; }
-.viewer-tools { display: flex; align-items: center; gap: 12px; flex: none; margin-top: -2px; }
+.viewer-tools { display: flex; align-items: center; gap: 8px 12px; flex: none; flex-wrap: wrap; margin-top: -2px; }
+.viewer-rate { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
+.viewer-rate input { width: 88px; }
 .viewer-frame {
   position: relative; width: 100%; max-height: calc(100vh - 176px); aspect-ratio: 16 / 9; margin: 0 auto;
   border-radius: 10px; overflow: hidden; background: #120D0B; cursor: crosshair; user-select: none;
@@ -976,9 +1205,6 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
   animation: ripple .55s var(--ease) forwards;
 }
 .navkeys { display: flex; gap: 4px; }
-.viewer-status { display: inline-flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 12px; white-space: nowrap; }
-.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok-dot); }
-.live-dot.off { background: var(--idle-dot); }
 
 /* logs */
 .dlg-logs { --w: 1080px; }
@@ -1026,15 +1252,15 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
   }
   .spin { animation-duration: 1.6s !important; animation-iteration-count: infinite !important; }
   .bar.indet > i { animation: none !important; left: 0; width: 100%; opacity: .45; }
+  .tchip.is-alarm { animation: none !important; box-shadow: 0 0 0 3px var(--err-bg); }
 }
 
 /* ---- narrow windows ----------------------------------------------------------------------------------------- */
 
 @media (max-width: 1040px) {
-  .tchip-path { max-width: 160px; }
   .is-list .card {
     grid-template-columns: 84px minmax(0, 1fr) 190px 86px auto 32px;
-    grid-template-areas: "pill title adb power view more" "pill sub adb power view more" ". notes notes notes notes notes";
+    grid-template-areas: "pill title adb power view more" ". notes notes notes notes notes";
   }
   .is-list .card-cfg { display: none; }
   .is-list .skel .sk-cfg { display: none; }
@@ -1044,7 +1270,20 @@ dialog > .toasts .toast.out { animation-name: toast-out-left; }
   .summary { display: none; }
   .top { gap: 8px; }
   .main { padding-bottom: 40px; }
-  .tchip .lbl, .brand-ver, #rootChip .tchip-path { display: none; }
-  .fields { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
+  .tchip .lbl, .brand-ver { display: none; }
+  .fields, .select-row { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
   .f-label { padding-top: 10px; }
 }
+@media (max-width: 640px) {
+  .is-list .card {
+    grid-template-columns: 84px minmax(0, 1fr) 145px 86px 32px 32px;
+    column-gap: 8px;
+  }
+  .is-list .act-view { gap: 0; padding: 0; font-size: 0; }
+}
+
+/* the boot screen of the viewer (js/bootview.js): drawn on a canvas, the same picture as the emulator window's (internal/bootscreen) */
+.vboot { position: absolute; inset: 0; background: #251915; }
+.vboot[hidden] { display: none; }
+.vboot-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.vboot-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

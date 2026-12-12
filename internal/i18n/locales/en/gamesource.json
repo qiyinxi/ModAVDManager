@@ -1,0 +1,21 @@
+{
+  "%s 命令超时": "The %s command timed out",
+  "MuMu info：输出里没有可读的实例信息：%s": "MuMu info: no readable instance information in the output: %s",
+  "MuMu info：输出里没有实例信息：%s": "MuMu info: no instance in the output: %s",
+  "MuMu 实例 %d 启动失败：%s": "Could not start MuMu instance %d: %s",
+  "从模拟器导入游戏需要 Windows": "Importing games from an emulator requires Windows",
+  "已取消": "Canceled",
+  "找不到 %s 实例 %d": "Could not find %s instance %d",
+  "找不到模拟器 %s 的控制程序": "Could not find the control program for %s",
+  "模拟器类型须为 mumu 或 ldplayer": "The emulator type must be mumu or ldplayer",
+  "等待 %s 实例 %d 的本机 ADB 连接超时": "Timed out waiting for a local ADB connection to %s instance %d",
+  "请选择源模拟器和实例": "Select a source emulator and instance",
+  "厂商方案查找超出文件大小或数量限制": "Vendor profile search exceeded the file size or count limit",
+  "厂商方案路径含链接或非常规文件": "The vendor profile path contains a link or a special file",
+  "可从方案文件手动导入": "Choose a profile file to import manually",
+  "找不到所选厂商实例或方案": "The selected vendor instance or profile was not found",
+  "找不到所选模拟器安装": "The selected installation was not found",
+  "无法读取所选模拟器的方案目录或配置": "Could not read the selected emulator's profile directory or configuration",
+  "查找本机厂商方案需要 Windows": "Finding local vendor profiles requires Windows",
+  "请选择厂商模拟器的安装": "Choose an emulator installation"
+}

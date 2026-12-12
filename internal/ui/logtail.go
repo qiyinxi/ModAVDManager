@@ -1,5 +1,3 @@
-//go:build windows
-
 package ui
 
 import (
@@ -10,8 +8,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"modavd/internal/errs"
 	"modavd/internal/root"
@@ -23,6 +23,41 @@ const (
 	// maxLogTail: a logcat grows by megabytes a minute; the page only shows the end.
 	maxLogTail = 1 << 20
 )
+
+var bootLogName = regexp.MustCompile(`^mas_([0-9])-([0-9]{8}-[0-9]{6})((?:-[0-9]+)?\.log|-bootfail)$`)
+
+func (s *server) handleRecentInstances(w http.ResponseWriter, _ *http.Request) {
+	dir := s.root.LogsDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		writeError(w, errs.Wrap(errs.Internal, err, "读不了日志文件夹 "+dir+": "+err.Error()))
+		return
+	}
+	now := time.Now()
+	since := now.Add(-7 * 24 * time.Hour)
+	var recent [root.MaxIndex + 1]bool
+	for _, e := range entries {
+		m := bootLogName.FindStringSubmatch(e.Name())
+		if m == nil || (m[3] == "-bootfail" && !e.IsDir()) || (m[3] != "-bootfail" && !e.Type().IsRegular()) {
+			continue
+		}
+		i, _ := strconv.Atoi(m[1])
+		if !root.ValidIndex(i) || recent[i] {
+			continue
+		}
+		boot, err := time.ParseInLocation("20060102-150405", m[2], time.Local)
+		recent[i] = err == nil && !boot.Before(since) && !boot.After(now)
+	}
+	indices := []int{}
+	for i, found := range recent {
+		if found {
+			indices = append(indices, i)
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Instances []int `json:"instances"`
+	}{indices})
+}
 
 // handleLog is GET /api/instances/{i}/log?kind=emulator|logcat&lines=N: the end of the newest log of that kind.
 func (s *server) handleLog(w http.ResponseWriter, r *http.Request) {

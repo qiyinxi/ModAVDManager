@@ -1,5 +1,3 @@
-//go:build windows
-
 package emu
 
 // Guest-only reboots. `adb reboot`, Restart in the guest's power menu or a guest kernel panic restart Android inside
@@ -20,24 +18,31 @@ package emu
 // The watch never waits: while another start or a stop runs it looks again at the next tick, and a start that sets up
 // a boot writes its record, so a boot is never set up twice. Its messages go to <root>\logs\modavd-bootwatch.log (one
 // JSON object per line, as `--json` on stderr).
+//
+// Being the one process that lives as long as the emulator, the watch also writes the emulator's memory to that log
+// at start, on a large change and at least every ten minutes (watchMemory); in the first half hour after the emulator
+// started, every minute, with what tells whether the computer ran short of memory (bootwatch_pressure.go).
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"modavd/internal/adb"
 	"modavd/internal/errs"
+	"modavd/internal/host"
+	"modavd/internal/hostmem"
 	"modavd/internal/logx"
 	"modavd/internal/root"
-	"modavd/internal/win"
 )
 
 // BootWatchArg is the hidden subcommand both executables route to RunBootWatch.
@@ -57,7 +62,8 @@ const (
 	// the emulator registers it again itself (10-29: offline, gone, offline, device 13 s after `adb reboot`); a
 	// re-registration then only races it and warns. A server that was restarted has lost the instance for good: the
 	// watch registers it again (which also restarts the logcat capture) once it has been missing this long, and then
-	// at most this often.
+	// at most this often. When the watch can tell that the server was restarted (ModAVD/ModAVD#292: a program ended
+	// every adb.exe by name), it registers the instance at once instead (see tick).
 	bootWatchReregisterAfter = 30 * time.Second
 )
 
@@ -73,7 +79,7 @@ func (m *Manager) guestBoot(ctx context.Context, i int, reregister bool) (booted
 	if guestBootRead != nil {
 		return guestBootRead(i, reregister)
 	}
-	serial := root.Serial(i)
+	serial := m.Root.Ports().Serial(i)
 	res := m.ADB.Run(ctx, adb.RunOptions{Serial: serial, Timeout: guestBootTimeout, Reregister: reregister}, "shell",
 		guestBootScript)
 	booted, bootID = parseGuestBoot(res.Out)
@@ -125,12 +131,12 @@ type bootRecord struct {
 }
 
 // names: q is the qemu process this record was written for.
-func (r bootRecord) names(q win.Process) bool {
+func (r bootRecord) names(q host.Process) bool {
 	return r.QemuPID != 0 && r.QemuCreated != 0 && r.QemuPID == q.PID && r.QemuCreated == q.Created
 }
 
 // guestRebooted: the record names q and the guest now runs another kernel boot (bootID; "" = unknown, no reboot).
-func (r bootRecord) guestRebooted(q win.Process, bootID string) bool {
+func (r bootRecord) guestRebooted(q host.Process, bootID string) bool {
 	return r.names(q) && r.BootID != "" && bootID != "" && bootID != r.BootID
 }
 
@@ -170,7 +176,7 @@ func shortBootID(id string) string {
 }
 
 // bootWatchArgv is the watch's command line: this executable with BootWatchArg (tests replace it).
-var bootWatchArgv = func(rootDir string, i int, q win.Process) ([]string, error) {
+var bootWatchArgv = func(rootDir string, i int, q host.Process) ([]string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -182,7 +188,7 @@ var bootWatchArgv = func(rootDir string, i int, q win.Process) ([]string, error)
 // startBootWatch starts the boot watch of qemu q (RunBootWatch), detached and out of our process tree, unless one runs
 // for this instance already (its lock is held: the watch of this same qemu, since a watch ends with its qemu). A
 // failure is a warning.
-func (m *Manager) startBootWatch(i int, q win.Process) {
+func (m *Manager) startBootWatch(i int, q host.Process) {
 	if m.lockHeld(i, "watch") {
 		return
 	}
@@ -190,8 +196,8 @@ func (m *Manager) startBootWatch(i int, q win.Process) {
 	if err == nil {
 		logPath := filepath.Join(m.Root.LogsDir(), bootWatchLogName)
 		rotateLog(logPath, bootWatchLogMax)
-		var p win.Process
-		if p, err = win.StartOrphan(argv[0], argv[1:], win.StartOptions{OutputPath: logPath}); err == nil {
+		var p host.Process
+		if p, err = host.StartOrphan(argv[0], argv[1:], host.StartOptions{OutputPath: logPath}); err == nil {
 			m.Log.Debugf("实例 %d 开机守护已起（pid %d，日志 %s）", i, p.PID, logPath)
 			return
 		}
@@ -212,7 +218,7 @@ func rotateLog(path string, max int64) {
 // instance exits at once) and returns when that qemu process exits. Messages go to w (stderr: the watch log). Returns
 // the exit code.
 func RunBootWatch(args []string, w io.Writer) int {
-	log := logx.New(logx.JSONSink(w, logx.Info))
+	log := logx.NewFields(logx.JSONFieldSink(w, logx.Info))
 	if len(args) != 4 {
 		log.Errorf("开机守护的参数不对: %q", args)
 		return 2
@@ -231,12 +237,12 @@ func RunBootWatch(args []string, w io.Writer) int {
 	}
 	// the emulator's re-registration and logcat capture start detached processes through this executable too
 	if exe, err := os.Executable(); err == nil {
-		win.OrphanHelper = exe
+		host.SetOrphanHelper(exe)
 	}
 	m := New(r, log)
-	q := win.Process{PID: uint32(pid), Created: created}
+	q := host.Process{PID: uint32(pid), Created: created}
 
-	l, free, err := win.TryLock(m.lockPath(i, "watch"))
+	l, free, err := host.TryLock(m.lockPath(i, "watch"))
 	if err != nil {
 		log.Errorf("实例 %d 开机守护的锁文件打不开: %v", i, err)
 		return 1
@@ -248,8 +254,14 @@ func RunBootWatch(args []string, w io.Writer) int {
 	if !q.Alive() {
 		return 0
 	}
+	// who this watch is and which qemu it is for: what the boot screen looks at before it disables the emulator's windows
+	// (it only does when the watch that gives them back if everything else is gone is there)
+	if me, ok := host.FindProcess(uint32(os.Getpid())); ok {
+		m.writeWatchInfo(i, watchInfo{QemuPID: q.PID, QemuCreated: q.Created, WatchPID: me.PID, WatchCreated: me.Created})
+		defer m.removeWatchInfo(i, me)
+	}
 	log.Infof("实例 %d 开机守护已起（qemu pid %d）：客体自己重启后补做开机后调优", i, q.PID)
-	watch := &bootWatch{m: m, i: i, q: q}
+	watch := &bootWatch{m: m, i: i, q: q, probe: &hostProbe{}}
 	// Canceled as soon as qemu exits: a set-up the watch started after a guest reboot holds the start lock and would
 	// otherwise wait out its adb timeouts against a gone guest (10-29: about 110 s after a stop), refusing delete and
 	// start of the instance meanwhile.
@@ -263,9 +275,56 @@ func RunBootWatch(args []string, w io.Writer) int {
 		}
 		cancel()
 	}()
+	hostDone := make(chan struct{})
+	go func() {
+		defer close(hostDone)
+		watch.watchHost(ctx)
+	}()
+	memoryDone := make(chan struct{})
+	go func() {
+		defer close(memoryDone)
+		if runtime.GOOS != "windows" {
+			return // these counters are not implemented on other hosts
+		}
+		defer watch.probe.close()
+		if ctx.Err() == nil {
+			watch.logMemory(time.Now())
+		}
+		// Start the timer after the first read, so its tenth tick is not just before that sample's ten-minute mark.
+		ticker := time.NewTicker(bootWatchMemorySampleInterval)
+		defer ticker.Stop()
+		watch.watchMemory(ctx, ticker.C)
+	}()
+	shareDone := make(chan struct{})
+	go func() {
+		defer close(shareDone)
+		ticker := time.NewTicker(bootWatchShareInterval)
+		defer ticker.Stop()
+		watch.shareDefaultAdb(ctx, ticker.C)
+	}()
+	scriptDone := make(chan struct{})
+	go func() {
+		defer close(scriptDone)
+		ticker := time.NewTicker(bootWatchInterval)
+		defer ticker.Stop()
+		watch.watchScriptServer(ctx, ticker.C)
+	}()
+	// The layer of the boot screen (overlay.go) that does not depend on any other process being alive: windows an overlay
+	// disabled and left behind are given back within a second or so, with nobody asking for the status.
+	overlayDone := make(chan struct{})
+	go func() {
+		defer close(overlayDone)
+		watch.watchOverlayMarks(ctx, overlayWatchRecoverEvery)
+	}()
 	for !q.Wait(bootWatchInterval) {
 		watch.tick(ctx, time.Now())
 	}
+	cancel()
+	<-shareDone
+	<-scriptDone
+	<-overlayDone
+	<-hostDone
+	<-memoryDone // write the summary before releasing the watch lock or ending the log
 	m.Wait(10 * time.Second)
 	log.Infof("实例 %d 的模拟器（qemu pid %d）已退出，开机守护结束", i, q.PID)
 	return 0
@@ -275,10 +334,355 @@ func RunBootWatch(args []string, w io.Writer) int {
 type bootWatch struct {
 	m *Manager
 	i int
-	q win.Process
+	q host.Process
 	// missingSince: since when the private server has not known the instance (zero: it did at the last look), or
 	// since the watch last registered it again (bootWatchReregisterAfter).
 	missingSince time.Time
+	// serverPID: who listened on the private server's port at the last look (0: unknown). Owned by tick.
+	serverPID uint32
+	// scriptSeen: the script server listened at the last look of watchScriptServer, which owns it.
+	scriptSeen bool
+	// Owned only by watchMemory, independently of guest reboot setup in tick.
+	memory bootWatchMemory
+	// shareFailing: the last registration with the default adb server failed (warned once). Owned by shareDefaultAdb.
+	shareFailing bool
+	// probe reads what the memory line adds about the host (bootwatch_pressure.go); nil: the plain memory line.
+	// Owned by watchMemory.
+	probe pressureProbe
+}
+
+const (
+	bootWatchMemorySampleInterval = time.Minute
+	bootWatchMemoryInterval       = 10 * time.Minute
+	bootWatchMemoryChange         = 256 << 20
+)
+
+type bootWatchMemorySample struct {
+	at time.Time
+	pm host.ProcessMemory
+}
+
+type bootWatchMemory struct {
+	last, logged             *bootWatchMemorySample
+	samples, failures        uint64
+	maxCommit, maxWorkingSet uint64
+	readErr                  error
+	pressure                 pressureState
+}
+
+// The memory counters behind logMemory; tests replace them.
+var (
+	processMemory = host.GetProcessMemory
+	systemMemory  = host.GetSystemMemory
+)
+
+// watchMemory continues sampling after the initial read. Guest reboot setup may block tick for minutes, so it must
+// not own this timer. Cancellation means qemu has exited; do not reopen a PID to try to recover final counters then.
+func (w *bootWatch) watchMemory(ctx context.Context, ticks <-chan time.Time) {
+	for {
+		select {
+		case <-ctx.Done():
+			w.logMemorySummary()
+			return
+		case <-ticks:
+			if ctx.Err() == nil {
+				w.logMemory(time.Now()) // the read time, not a queued tick's old timestamp after suspend or slow I/O
+			}
+		}
+	}
+}
+
+// logMemory samples once. Only a first/recovered sample, an absolute change >256 MiB from the last written commit,
+// or ten minutes since that line writes process and system counters. Failed reads do not move either baseline.
+// With a probe, every sample also reads the host (pressureSample), and a sample is also written in the first
+// hostmem.DenseMinutes after qemu started and when the computer becomes short of memory or stops being so.
+func (w *bootWatch) logMemory(now time.Time) {
+	m := &w.memory
+	pm, err := processMemory(w.q)
+	if err != nil {
+		m.failures++
+		if m.readErr == nil {
+			w.m.Log.Warnf("实例 %d 模拟器内存采样失败（qemu pid %d）：%v；一分钟后重试", w.i, w.q.PID, err)
+		}
+		m.readErr = err
+		return
+	}
+	recovered := m.readErr != nil
+	m.readErr = nil
+	m.last = &bootWatchMemorySample{at: now, pm: pm}
+	m.samples++
+	m.maxCommit = max(m.maxCommit, pm.Commit)
+	m.maxWorkingSet = max(m.maxWorkingSet, pm.WorkingSet)
+	write := m.logged == nil || recovered || now.Sub(m.logged.at) >= bootWatchMemoryInterval ||
+		max(pm.Commit, m.logged.pm.Commit)-min(pm.Commit, m.logged.pm.Commit) > bootWatchMemoryChange
+	var sys *host.SystemMemory
+	readSystem := func() {
+		if sm, err := systemMemory(); err == nil {
+			sys = &sm
+		}
+	}
+	var sample hostmem.Sample
+	var extra string
+	if w.probe != nil {
+		readSystem()
+		sample, extra = w.pressureSample(now, pm, sys)
+		tight := sample.System.Tight()
+		write = write || w.dense(now) || tight != m.pressure.tight
+		m.pressure.tight = tight
+	}
+	if !write {
+		return
+	}
+	if w.probe == nil {
+		readSystem()
+	}
+	m.logged = m.last
+	const mb = 1 << 20
+	msg := fmt.Sprintf("实例 %d 模拟器内存（qemu pid %d）：提交 %d MB（OS 提交峰值 %d MB），工作集 %d MB", w.i, w.q.PID,
+		pm.Commit/mb, pm.PeakCommit/mb, pm.WorkingSet/mb)
+	if sys != nil {
+		msg += fmt.Sprintf("；电脑：物理内存可用 %d / %d MB，提交 %d / %d MB", sys.AvailPhys/mb, sys.TotalPhys/mb,
+			sys.Committed/mb, sys.CommitLimit/mb)
+	}
+	if extra != "" {
+		msg += "；" + extra
+	}
+	if recovered {
+		msg += "；内存采样已恢复"
+	}
+	if w.probe == nil {
+		w.m.Log.Infof("%s", msg)
+		return
+	}
+	w.m.Log.LogFields(logx.Info, msg, logx.Fields{hostmem.Field: sample})
+}
+
+// logMemorySummary reports observations, not an exact lifetime peak. GetProcessMemoryInfo is not guaranteed to
+// yield counters after exit, even with a retained process handle. The OS peak below is exact only up to last.at;
+// sampled maxima can miss changes between samples. Neither includes an unobserved interval before exit.
+func (w *bootWatch) logMemorySummary() {
+	m := &w.memory
+	msg := fmt.Sprintf("实例 %d 模拟器内存退出汇总（qemu pid %d）：成功采样 %d 次，读取失败 %d 次", w.i, w.q.PID,
+		m.samples, m.failures)
+	if m.last == nil {
+		msg += "；没有成功样本"
+	} else {
+		const mb = 1 << 20
+		pm := m.last.pm
+		msg += fmt.Sprintf("；最后成功采样 %s：提交 %d MB，OS 提交峰值 %d MB，工作集 %d MB；采样最大提交 %d MB，工作集 %d MB",
+			m.last.at.Format(time.RFC3339), pm.Commit/mb, pm.PeakCommit/mb, pm.WorkingSet/mb,
+			m.maxCommit/mb, m.maxWorkingSet/mb)
+	}
+	if m.readErr != nil {
+		msg += fmt.Sprintf("；最近读取失败：%v", m.readErr)
+	}
+	w.m.Log.Infof("%s；精确退出峰值未知", msg)
+}
+
+// watchInfo is the content of watchInfoPath: the boot watch's own process and the qemu it is for.
+type watchInfo struct {
+	QemuPID      uint32 `json:"qemu_pid"`
+	QemuCreated  uint64 `json:"qemu_created"`
+	WatchPID     uint32 `json:"watch_pid"`
+	WatchCreated uint64 `json:"watch_created"`
+}
+
+// watchInfoPath is <root>\avd\.mas_<i>.watchinfo.
+func (m *Manager) watchInfoPath(i int) string {
+	return filepath.Join(m.Root.AvdHome(), "."+root.AvdName(i)+".watchinfo")
+}
+
+func (m *Manager) writeWatchInfo(i int, w watchInfo) {
+	b, err := json.Marshal(w)
+	if err == nil {
+		err = writeFileReplace(m.watchInfoPath(i), b, strconv.Itoa(os.Getpid()))
+	}
+	if err != nil {
+		m.Log.Warnf("实例 %d 开机守护记不下自己是谁（%v）：开机遮罩会因此不禁用模拟器窗口", i, err)
+	}
+}
+
+// removeWatchInfo deletes the info when it is this watch's.
+func (m *Manager) removeWatchInfo(i int, me host.Process) {
+	if w, ok := m.readWatchInfo(i); ok && w.WatchPID == me.PID && w.WatchCreated == me.Created {
+		os.Remove(m.watchInfoPath(i))
+	}
+}
+
+func (m *Manager) readWatchInfo(i int) (watchInfo, bool) {
+	var w watchInfo
+	b, err := os.ReadFile(m.watchInfoPath(i))
+	if err != nil || json.Unmarshal(b, &w) != nil {
+		return watchInfo{}, false
+	}
+	return w, w.WatchPID != 0 && w.WatchCreated != 0 && w.QemuPID != 0 && w.QemuCreated != 0
+}
+
+// watchRunningFor: the boot watch of exactly this qemu (process and creation time) is running: its info names q, its
+// process is alive, and it holds the instance's watch lock.
+func (m *Manager) watchRunningFor(i int, q host.Process) bool {
+	w, ok := m.readWatchInfo(i)
+	return ok && w.QemuPID == q.PID && w.QemuCreated == q.Created &&
+		(host.Process{PID: w.WatchPID, Created: w.WatchCreated}).Alive() && m.lockHeld(i, "watch")
+}
+
+// watchOverlayMarks looks for the mark of a boot-screen overlay that is gone, of this watch's qemu (process and creation
+// time, not only the instance number), every interval until ctx ends (qemu exited), and gives the windows it left disabled
+// back (in the background: a window that does not answer does not hold the look up, and is tried again at the next).
+func (w *bootWatch) watchOverlayMarks(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		if k, ok := w.m.readOverlayMark(w.i); ok && k.QemuPID == w.q.PID && k.QemuCreated == w.q.Created {
+			w.m.RecoverOverlay(w.i)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// bootWatchShareInterval: how often the watch makes sure the default adb server (5037) knows the instance. A tool that
+// starts that server finds the instance at most this long after.
+var bootWatchShareInterval = 30 * time.Second
+
+// shareDefaultAdbServer is adb.ShareWithDefaultServer; tests replace it.
+var shareDefaultAdbServer = adb.ShareWithDefaultServer
+
+// shareDefaultAdb registers the instance with the default adb server now and at every tick, until ctx ends (qemu
+// exited). Its own goroutine: tick may block for minutes in a guest reboot setup. Skipped while a stop runs, before a
+// start has finished on q, and when mas-avd.json turns it off; a failure is logged once until it works again.
+func (w *bootWatch) shareDefaultAdb(ctx context.Context, ticks <-chan time.Time) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		w.shareDefaultAdbOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+		}
+	}
+}
+
+// shareDefaultAdbOnce is one look of shareDefaultAdb; it reports whether it asked the default server.
+func (w *bootWatch) shareDefaultAdbOnce(ctx context.Context) bool {
+	m, i := w.m, w.i
+	rec, ok := m.readBootRecord(i)
+	if !ok || !rec.names(w.q) || m.stopping(i) || !m.Root.ShareDefaultAdbServer() {
+		return false
+	}
+	console := m.Root.Ports().Console(i)
+	registered, err := shareDefaultAdbServer(ctx, console)
+	switch {
+	case err != nil:
+		if !w.shareFailing && ctx.Err() == nil {
+			m.Log.Warnf("实例 %d 没能登记到默认的 adb server（端口 %d），别的工具里可能看不到它: %v", i,
+				adb.DefaultServerPort, err)
+		}
+		w.shareFailing = true
+	case registered:
+		m.Log.Infof("实例 %d 已登记到默认的 adb server（端口 %d），那边是 emulator-%d", i, adb.DefaultServerPort, console)
+		w.shareFailing = false
+	default:
+		w.shareFailing = false
+	}
+	return true
+}
+
+// privateServerIdentity: how many private servers this process has started so far, and who listens on the private
+// server's port now (0: the system table does not say); tests replace it.
+var privateServerIdentity = func(m *Manager) (starts uint64, pid uint32) {
+	if m.ADB == nil {
+		return 0, 0
+	}
+	return m.ADB.ServerStarts(), m.ADB.ServerPID()
+}
+
+// serverRestarted: the private server was restarted since the last look, as far as the watch can tell: its own adb
+// command of this look started it (startsBefore is the count before that command), or another process did (another
+// PID listens than at the last look). Remembers the PID for the next look.
+func (w *bootWatch) serverRestarted(startsBefore uint64) bool {
+	starts, pid := privateServerIdentity(w.m)
+	restarted := starts != startsBefore || (w.serverPID != 0 && pid != 0 && pid != w.serverPID)
+	if pid != 0 {
+		w.serverPID = pid
+	}
+	return restarted
+}
+
+// The side effects of watchScriptServer; tests replace them.
+var (
+	scriptServerUp     = func(m *Manager) (bool, error) { return m.ADB.ScriptServerUp() }
+	ensureScriptServer = func(ctx context.Context, m *Manager) (bool, error) {
+		return m.ADB.EnsureScriptServer(ctx, scriptServerWait)
+	}
+	shareScriptServer = func(ctx context.Context, m *Manager, console int) (bool, error) {
+		return m.ADB.ShareWithScriptServer(ctx, console)
+	}
+)
+
+// watchScriptServer looks at the script server (scriptAdbServerPort) now and at every tick, until ctx ends (qemu
+// exited). Its own goroutine: tick may block for minutes in a guest reboot setup.
+func (w *bootWatch) watchScriptServer(ctx context.Context, ticks <-chan time.Time) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		w.scriptServerOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+		}
+	}
+}
+
+// scriptServerOnce is one look of watchScriptServer (ModAVD/ModAVD#292). Nobody else brings the script server back
+// when a program ends it (every adb.exe ended by name): a script then finds nothing on its port, or a server its own
+// adb client started, which knows no instance. So a server that listened at the last look and is gone now is started
+// again (detached, as `modavd servers` does) and the instance registered with it, as emulator-<console>. One that
+// never listened is left alone: the watch starts no server nobody uses. Skipped while a stop runs and before a start
+// has finished on q; one try per disappearance.
+func (w *bootWatch) scriptServerOnce(ctx context.Context) {
+	m, i := w.m, w.i
+	rec, ok := m.readBootRecord(i)
+	if !ok || !rec.names(w.q) || m.stopping(i) {
+		return
+	}
+	up, err := scriptServerUp(m)
+	if err != nil {
+		return // something else holds the port: `modavd servers` says so; not the watch's to mend
+	}
+	seen := w.scriptSeen
+	w.scriptSeen = up
+	if up || !seen {
+		return
+	}
+	port := m.Root.ScriptAdbServerPort()
+	m.Log.Warnf("实例 %d：脚本专用 adb server（端口 %d）刚才还在，现在没了（可能被别的程序结束），重新起来", i, port)
+	if up, err := ensureScriptServer(ctx, m); err != nil || !up {
+		m.Log.Warnf("实例 %d：脚本专用 adb server（端口 %d）没能重新起来: %s", i, port, orText(errText(err), "没监听上"))
+		return
+	}
+	w.scriptSeen = true
+	console := m.Root.Ports().Console(i)
+	if registered, err := shareScriptServer(ctx, m, console); err != nil {
+		m.Log.Warnf("实例 %d：没能登记到重新起来的脚本专用 adb server（端口 %d）: %v", i, port, err)
+	} else if registered {
+		m.Log.Infof("实例 %d 已登记到重新起来的脚本专用 adb server（端口 %d），那边是 emulator-%d", i, port, console)
+	}
+}
+
+// errText is err's message, "" for nil.
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // tick is one look of the watch at now: nothing while a start or a stop of the instance runs, or while the record does
@@ -294,7 +698,15 @@ func (w *bootWatch) tick(ctx context.Context, now time.Time) {
 		return
 	}
 	reregister := !w.missingSince.IsZero() && now.Sub(w.missingSince) >= bootWatchReregisterAfter
+	startsBefore, _ := privateServerIdentity(m)
 	booted, bootID, missing := m.guestBoot(ctx, i, reregister)
+	if w.serverRestarted(startsBefore) && missing && !reregister {
+		// The server has lost the instance for good, and nobody else will register it: no need to wait (see
+		// bootWatchReregisterAfter). A guest-only reboot keeps the server, and the wait.
+		m.Log.Infof("实例 %d：私有 adb server 刚重启过，不认识这台实例，马上替它重新登记", i)
+		reregister = true
+		booted, bootID, missing = m.guestBoot(ctx, i, true)
+	}
 	switch {
 	case !missing:
 		w.missingSince = time.Time{}
@@ -326,18 +738,18 @@ func (m *Manager) removeBootRecord(i int) {
 
 // watchStartLock takes the start lock for the watch's start without waiting, and checks that no stop runs: errs.Busy
 // otherwise (the watch looks again later).
-func (m *Manager) watchStartLock(i int) (*win.FileLock, error) {
+func (m *Manager) watchStartLock(i int) (*host.FileLock, error) {
 	path := m.lockPath(i, "start")
-	l, free, err := win.TryLock(path)
+	l, free, err := host.TryLock(path)
 	if err != nil {
 		return nil, errs.Wrap(errs.Internal, err, "实例锁文件打不开: "+path)
 	}
 	if !free {
-		return nil, errs.Newf(errs.Busy, "实例 %d 正由另一次启动开机或做开机后设置", i)
+		return nil, errs.WithDetails(errs.Newf(errs.Busy, "实例 %d 正由另一次启动开机或做开机后设置", i), map[string]string{errs.Reason: "locked", errs.Lock: "start"})
 	}
 	if m.stopping(i) {
 		l.Unlock()
-		return nil, errs.Newf(errs.Busy, "实例 %d 正在关机", i)
+		return nil, errs.WithDetails(errs.Newf(errs.Busy, "实例 %d 正在关机", i), map[string]string{errs.Reason: "locked", errs.Lock: "stop"})
 	}
 	return l, nil
 }

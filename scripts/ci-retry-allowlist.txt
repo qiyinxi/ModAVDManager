@@ -1,0 +1,50 @@
+# Which failed tests scripts/ci-gotest.ps1 may let through after one rerun.
+#
+# A failed test is rerun once. Only a test listed below that fails the first run and passes the rerun turns the
+# "go test" step green (with a warning and a step summary entry). A test that is not listed is rerun too, for evidence
+# in the summary, but the step still fails. Add a test only after you know the failure is the environment or the test
+# itself (wall-clock limits, waiting for a window state, a file another process still holds), never a product bug.
+#
+# Format, one entry per line (subtests count as their top-level test; `#` starts a comment):
+#   TestName
+#   internal/emu TestName       the package path suffix narrows the entry to that package
+#   !TestName                   never rerun, always fails: suspected product race, find out first
+#
+# Source of the initial list: the CI history survey of 2026-11-08..12-08 (25 flaky tests found in 804 runs). The
+# date is the last time the test was seen failing there. Tests that fail because of the PR itself (TestCatalog,
+# TestSysoUpToDate, TestResWatch*, TestKeymap*, TestPollTakesGuestArchFromListedConfig, ...) are not here on purpose.
+
+# Suspected product races (#403 says check first): never rerun.
+!TestServerStartsAndScriptServer
+!TestStopKillsQemuLaunchedDuringWait
+!TestImageGatesSurviveDirectorySwapAndRecovery
+
+# Waiting for a window state
+TestCoverFollowsMoveMinimizeAndHide                          # #403, last seen 12-05
+TestOverlayRunPlacesTheReplacementAfterItTurns               # same kind as #403, last seen 12-08
+TestOverlayRunPlacesTheReplacementAgain                      # same kind as #403, last seen 12-08
+TestOverlayRunLeavesTheReplacementOfAMinimizedWindow         # #403, last seen 12-05
+TestKeeperDoesNotWaitForAWindowThatDoesNotAnswer             # #403, last seen 12-05
+TestSetEnabledCheckedLooksRightBeforeTheCall                 # once, 12-04
+TestDiagnosticCaptureSwitchAndReregisterPreserveOtherClients # not in #403, last seen 11-28
+TestCaptureWaitIgnoresUnreadablePolicy                       # not in #403, last seen 11-28
+TestInstallHoldsAllStartLocksThroughCommit                   # once, 11-14
+
+# Wall-clock limits
+TestRetryDelayAndCancel                                      # #475, last seen 12-08
+TestPrepareForCloseFakeAdb                                   # #403, last seen 12-04
+TestReregisterFakeAdb                                        # not in #403, last seen 12-04
+TestFetchManifestLimits                                      # not in #403, last seen 12-04
+TestDiskBusyDetectedWhileWaiting                             # not in #403, last seen 11-21
+TestQuietNotifsWaitsFromEnvironment                          # #403, last seen 12-05 (fake clock since #298)
+
+# A file another process still holds, or a process that has not exited yet
+TestSelfUpdatePathAliases                                    # #403, last seen 12-04
+TestSelfUpdatePathAliasChild                                 # #403, last seen 12-04
+TestNextUpdateCleansExitedProgramTrash                       # same kind as #403, last seen 12-07
+TestInstallAfterProcessSnapshotExit                          # once, 12-04
+TestInstallBlocksRawAndSharedSDKStarts                       # once, 12-04
+TestRunningSDKHardlinkOutsideRootBlocksUpdate                # once, 11-08
+
+# Other, seen once
+TestCollectManagerLogsAdbAndPorts                            # once, 11-29

@@ -2,7 +2,7 @@ ModAVDManager
 Copyright 2026 qiyinxi
 
 本仓库的代码按 GNU Affero General Public License 第 3 版或（由你选择）任何更新的版本发布
-（SPDX：AGPL-3.0-or-later），全文见 LICENSE。下面三项例外或另有来源。
+（SPDX：AGPL-3.0-or-later），全文见 LICENSE。下面六项例外或另有来源。
 
 一、图标与美术（不在本仓库的许可范围内）
 
@@ -10,11 +10,9 @@ Copyright 2026 qiyinxi
   cmd/modavd-gui/rsrc_windows_amd64.syso（把上面的图标编进 ModAVD.exe 的资源文件）
   internal/ui/web/assets/ 下的图片（icon-16.png、icon-32.png、icon-48.png、icon-256.png、modavd.ico）
 
-  这些是 ModAVD 的程序图标，和模拟器的图标是同一张图，都是同人创作。
-  画中角色是《明日方舟》的艾雅法拉，角色及其设计的版权归上海鹰角网络所有。
+  这些是 ModAVD 自己的程序图标，和模拟器的图标是同一张图。
   这些图片不在本仓库的 AGPL-3.0 许可范围内，也不随本项目的任何其他许可证授权，
   只作为管理器的图标随程序分发。
-  本项目与鹰角网络无关，也未获其认可。
   如有版权问题，请通过 https://github.com/ModAVD/ModAVD/issues 或邮件 qiyinxi@foxmail.com 联系，
   我们会立即处理。
 
@@ -30,3 +28,142 @@ Copyright 2026 qiyinxi
   编译出的 ModAVD.exe 和 modavd.exe 包含 Go 标准库和运行时（https://go.dev），
   Copyright 2009 The Go Authors，按 BSD-3-Clause 许可发布，
   许可证全文见 https://go.dev/LICENSE 或 Go 发行版里的 LICENSE 文件。
+
+四、Unicode CLDR 49 Windows 时区对照
+
+  internal/regional/windows_zones.go 源于 Unicode CLDR 49 的 windowsZones.xml，
+  固定版本 96e54b273d2da4ec6fbad350ba19ff23fa24a588，territory 001。
+  数据按 Unicode-3.0 许可发布，完整许可如下。
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 2001–2026 Unicode, Inc.
+
+Unicode Technical Standard #35, Unicode Locale Data Markup Language
+(LDML) made available in this repository is protected by copyright, and
+permission must be obtained from Unicode, Inc. prior to any
+reproduction, modification, or other use not permitted by the Unicode
+Terms of Use <https://www.unicode.org/copyright.html>. Specifically, you
+may make copies of this publication and may annotate and translate it
+solely for personal or internal business purposes and not for public
+distribution, provided that any such permitted copies and modifications
+fully reproduce all copyright and other legal notices contained in the
+original. You may not make copies of or modifications to this
+publication for public distribution, or incorporate it in whole or in
+part into any product or publication without the express written
+permission of Unicode. Notwithstanding the foregoing, you may within
+this repository provide comments and propose changes to this standard
+and may make copies/forks solely for such purposes provided that you
+reproduce this copyright notice and these terms of use in any such
+copy/fork.
+
+All other content in this repo is released under UNICODE LICENSE V3
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+SPDX-License-Identifier: Unicode-3.0
+
+五、顶栏「组件」入口的图标
+
+  internal/ui/web/js/dom.js 里的 puzzle 图标，即 Edge 工具栏「扩展」按钮用的那一套拼图，
+  是微软 Fluent UI System Icons 的 Puzzle Piece 20 Regular
+  （https://github.com/microsoft/fluentui-system-icons，
+  assets/Puzzle Piece/SVG/ic_fluent_puzzle_piece_20_regular.svg），路径数据原样使用。
+  Copyright (c) Microsoft Corporation，按 MIT 许可发布，许可全文如下。
+
+MIT License
+
+Copyright (c) Microsoft Corporation.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+SPDX-License-Identifier: MIT
+
+六、go-toml
+
+  编出的 ModAVD.exe 和 modavd.exe 包含 go-toml v2（https://github.com/pelletier/go-toml，
+  模块 github.com/pelletier/go-toml/v2，版本见 go.mod），用来读实例设置文件 modavd.toml。
+  Copyright (c) 2021 - 2023 Thomas Pelletier，按 MIT 许可发布，许可全文如下。
+
+The MIT License (MIT)
+
+go-toml v2
+Copyright (c) 2021 - 2023 Thomas Pelletier
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+SPDX-License-Identifier: MIT
+
+七、Wails v3 及其间接依赖
+
+  github.com/wailsapp/wails/v3 v3.1.0（及编译产物中随附的
+  github.com/coder/websocket、github.com/ebitengine/purego、github.com/go-ole/go-ole、
+  github.com/godbus/dbus/v5、golang.org/x/sys、golang.org/x/term）按各自上游仓库中的
+  MIT、BSD-2-Clause、BSD-3-Clause 或 Apache-2.0 许可发布。完整许可证随 Go 模块缓存提供，
+  上游来源分别为 https://github.com/wailsapp/wails、https://github.com/coder/websocket、
+  https://github.com/ebitengine/purego、https://github.com/go-ole/go-ole、
+  https://github.com/godbus/dbus、https://go.dev/

@@ -1,1 +1,4 @@
 out/
+internal/guest/proxyd/modavd-proxyd
+internal/guest/proxyd/modavd-proxyd-arm64
+internal/guest/proxyd/*.gz

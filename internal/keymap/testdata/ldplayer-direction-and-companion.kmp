@@ -1,0 +1,87 @@
+{
+  "keyboardMappings": [
+    {
+      "class": "ClassKeyboardDisc",
+      "data": {
+        "type": 0,
+        "origin": {
+          "x": 3461,
+          "y": 6250
+        },
+        "radius": 1054,
+        "leftKey": 65,
+        "upKey": 87,
+        "rightKey": 68,
+        "downKey": 83,
+        "description": "",
+        "moreDescription": "",
+        "extraData": "",
+        "hintVisible": true,
+        "hintOffset": {
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    {
+      "class": "ClassKeyboardCurve",
+      "data": {
+        "key": 74,
+        "secondKey": 0,
+        "curve": [
+          {
+            "x": 7403,
+            "y": 3899,
+            "timing": 0
+          },
+          {
+            "x": 7403,
+            "y": 3899,
+            "timing": 7
+          }
+        ],
+        "extraData": "",
+        "description": "",
+        "moreDescription": "",
+        "hintVisible": true,
+        "hintOffset": {
+          "x": 0,
+          "y": 0
+        }
+      }
+    }
+  ],
+  "configInfo": {
+    "version": 0,
+    "versionMessage": "",
+    "packageNameType": 0,
+    "packageNamePattern": "org.example.game",
+    "resolutionType": 1,
+    "resolutionPattern": {
+      "width": 1280,
+      "height": 720
+    },
+    "priority": 0,
+    "search": "",
+    "uniqueness": ""
+  },
+  "keyboardConfig": {
+    "mouseCenter": {
+      "x": 5000,
+      "y": 5000
+    },
+    "mouseScrollType": 0,
+    "discType": 0,
+    "advertising": false,
+    "advertiseDuration": 5000,
+    "advertiseText": "",
+    "cancelPoint": {
+      "x": 0,
+      "y": 0
+    },
+    "cancelKey": 0,
+    "cancelMode": 0,
+    "cursor": "lolCursor",
+    "extraData": ""
+  }
+}

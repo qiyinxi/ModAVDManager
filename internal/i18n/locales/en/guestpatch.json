@@ -1,0 +1,9 @@
+{
+  "ARM 转译层库": "ARM translation layer library",
+  "ARM 转译层补丁": "ARM translation layer patch",
+  "ARM 转译层补丁（含二级翻译表）": "ARM translation layer patch (with the translation table patch)",
+  "客体 Vulkan 驱动补丁": "Guest Vulkan driver patch",
+  "客体图形库": "Guest graphics library",
+  "客体图形库看门狗补丁": "Guest graphics library watchdog patch",
+  "客体驱动库": "Guest driver library"
+}

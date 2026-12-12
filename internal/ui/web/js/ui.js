@@ -1,5 +1,6 @@
 // Toasts, dialogs (native <dialog> with a focus trap), menus, clipboard.
 
+import { t, cap } from './i18n.js';
 import { h, icon, btn, ibtn } from './dom.js';
 
 let host;
@@ -29,11 +30,11 @@ export function toast({ tone = 'ok', title, text, advice, action, timeout }) {
   const el = h('div', { class: `toast tone-${tone}`, role: tone === 'err' ? 'alert' : 'status' },
     h('span', { class: 'toast-ic' }, icon({ ok: 'ok', err: 'bad', warn: 'alert' }[tone] || 'info')),
     h('div', { class: 'toast-body' },
-      h('div', { class: 'toast-title', text: title }),
+      h('div', { class: 'toast-title', text: cap(title) }),
       text && h('div', { class: 'toast-text', text }),
       advice && h('div', { class: 'advice' }, icon('bulb'), h('span', { text: advice })),
       action && btn('link-btn', action.label, () => { gone(); action.run(); })),
-    ibtn('x', '关闭提示', () => gone()),
+    ibtn('x', t('关闭提示'), () => gone()),
   );
   el.addEventListener('pointerenter', () => clearTimeout(timer));
   el.addEventListener('focusin', () => clearTimeout(timer));
@@ -45,7 +46,7 @@ export function toast({ tone = 'ok', title, text, advice, action, timeout }) {
 
 export function toastError(e) {
   if (!e || e.name === 'AbortError') return;
-  if (e.name === 'TimeoutError') toast({ tone: 'err', title: '后台太久没有回应', advice: '稍后再试一次' });
+  if (e.name === 'TimeoutError') toast({ tone: 'err', title: t('后台太久没有回应'), advice: t('稍后再试一次') });
   else toast({ tone: 'err', title: e.message || String(e), advice: e.advice });
 }
 
@@ -56,7 +57,7 @@ let seq = 0;
 const focusables = (root) => [...root.querySelectorAll(FOCUSABLE)].filter((n) => !n.disabled && n.tabIndex !== -1
   && n.getClientRects().length && !(n.type === 'radio' && !n.checked));
 
-// o: {title, sub, desc, body, foot | actions: {left, ok}, cls, lead, tools, form, onSubmit, light, focus, alert}
+// o: {title, sub, desc, body, foot | actions: {left, ok}, cls, lead, tools, form, onSubmit, light, focus, alert, beforeClose}
 // desc: id of the element that describes the dialog (default: the sub line). tools: extra controls in the header row.
 // Returns {el, form, titleEl, subEl, busy, onClose: [], close()}.
 export function openDialog(o) {
@@ -66,8 +67,9 @@ export function openDialog(o) {
   const el = h('dialog', {
     class: 'dlg ' + (o.cls || ''), role: o.alert ? 'alertdialog' : 'dialog', 'aria-modal': 'true',
     'aria-labelledby': id + 't', 'aria-describedby': o.desc || (o.sub && id + 's'),
-  }, h('header', { class: 'dlg-head' }, o.lead, h('div', { class: 'dlg-titles' }, titleEl, subEl), o.tools, ibtn('x', '关闭', () => close(), 'icon-btn dlg-x')));
-  const parts = [o.body, o.actions ? h('footer', { class: 'dlg-foot' }, o.actions.left, btn('btn btn-ghost', '取消', () => close()), o.actions.ok) : o.foot];
+  }, h('header', { class: 'dlg-head' }, o.lead, h('div', { class: 'dlg-titles' }, titleEl, subEl), o.tools, ibtn('x', t('关闭'), () => close(), 'icon-btn dlg-x')));
+  const parts = [o.body, o.actions ? h('footer', { class: 'dlg-foot' }, o.actions.left,
+    o.actions.cancel === false ? null : btn('btn btn-ghost', t('取消'), () => close()), o.actions.ok) : o.foot];
   let form = null;
   if (o.form) {
     el.append((form = h('form', { class: 'dlg-form', novalidate: true }, parts)));
@@ -76,9 +78,24 @@ export function openDialog(o) {
   document.body.append(el);
 
   const opener = document.activeElement;
-  const ctl = { el, form, titleEl, subEl, busy: false, onClose: [], close };
-  el.addEventListener('cancel', (e) => { e.preventDefault(); if (!ctl.busy) close(); });
+  const ctl = { el, form, titleEl, subEl, busy: false, onClose: [], isTop: () => stack.at(-1) === ctl, close };
+  let checking = false;
+  el.addEventListener('cancel', (e) => {
+    if (!e.cancelable) return;
+    e.preventDefault();
+    if (!ctl.busy) close();
+  });
+  el.addEventListener('close', () => {
+    if (ctl.closed) return;
+    pop();
+    remove();
+  });
   el.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !e.defaultPrevented) {
+      e.preventDefault();
+      if (!ctl.busy) close();
+      return;
+    }
     if (e.key !== 'Tab') return;
     const list = focusables(el);
     const first = list[0];
@@ -107,25 +124,41 @@ export function openDialog(o) {
   }
   f.focus({ preventScroll: true });
 
-  function close() {
-    if (ctl.closed) return;
+  function pop() {
     ctl.closed = true;
     for (const fn of ctl.onClose) {
       try { fn(); } catch (err) { console.error(err); }
     }
     stack.splice(stack.indexOf(ctl), 1);
     placeHost();
+  }
+
+  function remove() {
+    el.remove();
+    const top = stack.at(-1)?.el;
+    const target = opener?.isConnected && (!top || top.contains(opener)) ? opener : top;
+    target?.focus({ preventScroll: true });
+  }
+
+  async function close() {
+    if (ctl.closed || checking) return;
+    if (o.beforeClose) {
+      checking = true;
+      try {
+        if (!await o.beforeClose() || ctl.closed) return;
+      } finally { checking = false; }
+    }
+    pop();
     el.classList.add('closing');
     later(() => {
       el.close();
-      el.remove();
-      if (opener && opener.isConnected && opener.focus) opener.focus({ preventScroll: true });
+      remove();
     }, 140);
   }
   return ctl;
 }
 
-// ---- menus: [{label, icon, run, disabled, danger, hint} | {sep: true} | falsy]
+// ---- menus: [{label, icon, run, disabled, danger, hint, title} | {sep: true} | falsy]
 let menu = null;
 
 function closeMenu(refocus) {
@@ -151,7 +184,7 @@ export function openMenu(anchor, items) {
       continue;
     }
     const b = btn('menu-item' + (it.danger ? ' danger' : ''), [it.icon && icon(it.icon), h('span', { text: it.label }), it.hint && h('span', { class: 'menu-hint', text: it.hint })],
-      () => { if (!it.disabled) { closeMenu(true); it.run(); } }, { role: 'menuitem', tabindex: '-1', 'aria-disabled': it.disabled && 'true' });
+      () => { if (!it.disabled) { closeMenu(true); it.run(); } }, { role: 'menuitem', tabindex: '-1', 'aria-disabled': it.disabled && 'true', title: it.title });
     el.append(b);
     btns.push(b);
   }

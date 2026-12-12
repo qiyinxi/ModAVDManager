@@ -1,0 +1,328 @@
+name: ci
+
+# main is only changed through the merge queue, which already ran this workflow on the merge_group commit; a push to
+# main would repeat the same checks on the same content, so only release branches run on push.
+on:
+  pull_request:
+  push:
+    branches: ["release/**"]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the older run of that PR. Merge queue entries, release branches and manual
+# runs are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  # Decides whether a pull request only touches documentation. Anything else (and every other event: merge queue,
+  # release branches, manual runs) is a full run. Jobs use this in job- or step-level `if`, never in workflow-level
+  # `paths`: a required check that is never reported would block the merge queue forever. If this job itself fails,
+  # docs_only is empty and everything runs.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # refs/pull/N/merge is a merge commit: its first parent is the base branch, its second the PR head
+          fetch-depth: 2
+      - name: Only documentation changed?
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -u
+          docs_only=false
+          if [ "$EVENT" = pull_request ] && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" = 3 ]; then
+            count=0
+            other=0
+            while IFS= read -r -d '' f; do
+              count=$((count + 1))
+              case "$f" in
+                # embedded into the binary (go:embed web, go:embed proxyd) and checked by tests: not documentation
+                internal/ui/web/* | internal/guest/proxyd/*) other=$((other + 1)) ;;
+                *.md | changelog.d/*) ;;
+                *) other=$((other + 1)) ;;
+              esac
+            done < <(git diff --name-only --no-renames -z HEAD^1 HEAD)
+            if [ "$count" -gt 0 ] && [ "$other" -eq 0 ]; then docs_only=true; fi
+            echo "$count changed files, $other of them are not documentation"
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only"
+
+  checks:
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      # 'false' when the PR only changes documentation: the Go and Node steps are skipped, the repository checks still run
+      FULL: ${{ needs.changes.outputs.docs_only != 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # only the author check reads history (pull requests, and manual runs which compare with origin/main)
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && '0' || '1' }}
+      # The cheap repository checks first: they take a second or two and fail early.
+      - name: privacy scan
+        run: python -B -I -X utf8 scripts/privacy.py . --allowlist scripts/privacy-allowlist.json
+      # PR 里的提交在 pull_request 时已经查过。push 和 merge_group 下要查的只剩 GitHub 生成的 squash 提交，
+      # 它的作者邮箱取自贡献者 GitHub 账号的设置，不归作者检查管；查了会让合并队列和 main 无端变红。
+      - name: author check
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          REPO_CHECK_BASE: ${{ github.event.pull_request.base.sha }}
+          REPO_CHECK_HEAD: ${{ github.event.pull_request.head.sha }}
+          REPO_CHECK_EVENT: ${{ github.event_name }}
+        run: |
+          if ($env:REPO_CHECK_EVENT -eq 'workflow_dispatch') {
+            Remove-Item Env:REPO_CHECK_BASE -ErrorAction SilentlyContinue
+            Remove-Item Env:REPO_CHECK_HEAD -ErrorAction SilentlyContinue
+          }
+          python -B -I -X utf8 scripts/repo_checks.py
+      - name: script tests
+        run: python -B -I -X utf8 scripts/test_repo_checks.py
+      - name: trim measurement tests
+        run: python -B -I -X utf8 scripts/test_measure_trim.py
+      # go.mod's go line is "go 1.26", which setup-go resolves to the newest 1.26.x; build.ps1 wants the exact
+      # toolchain line.
+      - name: go version
+        if: env.FULL == 'true'
+        id: go
+        shell: pwsh
+        run: |
+          $v = (Select-String -LiteralPath go.mod -Pattern '^toolchain\s+go(\S+)' | Select-Object -First 1).Matches.Groups[1].Value
+          if (-not $v) { throw 'go.mod has no toolchain line' }
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: env.FULL == 'true'
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.FULL == 'true'
+        with:
+          node-version: 24
+          # nothing is installed with a package manager; zizmor flags the default cache on release branches
+          package-manager-cache: false
+      - name: display coordinate tests
+        if: env.FULL == 'true'
+        run: node --test scripts/test_display_tap.mjs
+      - name: disk UI tests
+        if: env.FULL == 'true'
+        run: node --test scripts/test_compact_format.mjs scripts/test_card_cfg.mjs
+      - name: theme UI tests
+        if: env.FULL == 'true'
+        run: node --test scripts/test_theme_ui.mjs
+      - name: window UI tests
+        if: env.FULL == 'true'
+        run: node --test scripts/test_window_ui.mjs
+      - name: gofmt
+        if: env.FULL == 'true'
+        shell: pwsh
+        run: |
+          $bad = gofmt -l .
+          if ($bad) { $bad; throw 'gofmt required' }
+      # These two packages most often break because of the PR itself (a missing translation, a stale .syso). Run them
+      # on their own so that the 4 minute full run is not needed to find out; the full run repeats them for a few seconds.
+      - name: i18n and syso tests
+        if: env.FULL == 'true'
+        run: go test ./internal/i18n ./cmd/modavd-gui
+      - name: go vet
+        if: env.FULL == 'true'
+        run: go vet ./...
+      # Guest shell script tests are skipped on Windows (Git's sh is far too slow); Linux and macOS run them.
+      # scripts/ci-gotest.ps1 runs go test -json and reruns the tests that failed once. Only the tests listed in
+      # scripts/ci-retry-allowlist.txt turn green when the rerun passes; any other failure still fails the step (the
+      # summary says whether its rerun passed). It also writes the slowest tests to the step summary.
+      - name: go test
+        if: env.FULL == 'true'
+        shell: pwsh
+        run: scripts/ci-gotest.ps1
+      - name: go test json (timings)
+        if: ${{ !cancelled() && env.FULL == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-test-json
+          path: ${{ runner.temp }}/gotest*.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: build
+        if: env.FULL == 'true'
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File build.ps1
+          Get-FileHash out\tools\modavd.exe -Algorithm SHA256
+          Get-FileHash out\ModAVD.exe -Algorithm SHA256
+
+  shared-scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout ModAVD for the shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ModAVD/ModAVD
+          ref: main
+          path: .modavd
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/checks.py
+            scripts/privacy.py
+            scripts/repo_checks.py
+            scripts/test_repo_checks.py
+          sparse-checkout-cone-mode: false
+      - name: Validate changelog fragments
+        shell: bash
+        run: >-
+          python3 -B -I -X utf8 -c
+          'from runpy import run_path; print("Changelog fragments checked:", run_path(".modavd/scripts/checks.py")["check_fragments"]("."))'
+      - name: Shared scripts are ModAVD's
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in scripts/privacy.py scripts/repo_checks.py scripts/test_repo_checks.py; do
+            if ! cmp -s "$f" ".modavd/$f"; then
+              echo "::error file=$f::$f differs from ModAVD/ModAVD main. These scripts are changed in ModAVD first; copy its $f here byte for byte (only privacy-allowlist.json is this repository's own)."
+              exit 1
+            fi
+          done
+          echo "privacy.py, repo_checks.py and test_repo_checks.py are the same as ModAVD/ModAVD main $(git -C .modavd rev-parse --short HEAD)"
+
+  # The job names are the required check names ("portable (ubuntu-24.04)"), so they are written out and not made
+  # by a matrix: a matrix job that is skipped is reported under its unexpanded name.
+  portable-linux:
+    name: portable (ubuntu-24.04)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: go version
+        id: go
+        shell: bash
+        run: |
+          v=$(sed -nE 's/^toolchain[[:space:]]+go//p' go.mod | head -n 1)
+          test -n "$v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      - name: go vet
+        run: go vet ./...
+      # Windows and Linux are vetted natively; darwin/arm64 is vetted here by cross compiling (macOS also vets it
+      # natively on pull requests and release branches).
+      - name: go vet darwin/arm64
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+        run: go vet ./...
+      - name: go test
+        # Linux must run the InstallerX guest script tests, not skip them for a missing tool.
+        env:
+          MODAVD_REQUIRE_INSTALLERX_SH: '1'
+        run: go test ./...
+
+  # macOS runners are scarce: the job waited the full 15 minutes for a runner and was cancelled 52 times in a month, 13
+  # of them in the merge queue, which kicked the PR out. It still runs on pull requests and release branches.
+  portable-macos:
+    name: portable (macos-15)
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: go version
+        id: go
+        shell: bash
+        run: |
+          v=$(sed -nE 's/^toolchain[[:space:]]+go//p' go.mod | head -n 1)
+          test -n "$v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+
+  # A required check, so the name stays. It is only a Node test: no Windows runner needed.
+  create-cancel:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          # nothing is installed with a package manager; zizmor flags the default cache on release branches
+          package-manager-cache: false
+      - name: create cancellation menu tests
+        run: node --experimental-vm-modules --test scripts/test_create_cancel.mjs
+
+  zizmor:
+    name: Workflow security (zizmor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Checkout without persistent credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install zizmor 1.32.0 (version and wheel hash pinned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/zizmor"
+          printf '%s\n' 'zizmor==1.32.0 --hash=sha256:84a6acb975accc13408786a2bd274b572537ca19c933ebbc13e78f3988562071' > "$RUNNER_TEMP/zizmor-requirements.txt"
+          "$RUNNER_TEMP/zizmor/bin/pip" install --quiet --disable-pip-version-check --no-deps --only-binary=:all: \
+            --require-hashes -r "$RUNNER_TEMP/zizmor-requirements.txt"
+      # The audit goes online (it lists action tags); GitHub answered 504 for it once. Findings (exit codes 10 to 14)
+      # are final; any other failure is tried once more after 10 seconds.
+      - name: Audit workflows and Dependabot config
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          "$RUNNER_TEMP/zizmor/bin/zizmor" --format=github --no-progress . && exit 0
+          code=$?
+          if [ "$code" -ge 10 ] && [ "$code" -le 14 ]; then exit "$code"; fi
+          echo "::warning::zizmor exited with $code; trying once more in 10 seconds"
+          sleep 10
+          "$RUNNER_TEMP/zizmor/bin/zizmor" --format=github --no-progress .

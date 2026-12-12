@@ -1,5 +1,3 @@
-//go:build windows
-
 package cli
 
 import (
@@ -9,6 +7,7 @@ import (
 	"io"
 
 	"modavd/internal/errs"
+	"modavd/internal/i18n"
 	"modavd/internal/logx"
 )
 
@@ -47,7 +46,7 @@ func (o *output) fail(err error) int {
 	return errs.ExitCode(e)
 }
 
-// success prints data (envelope or summary). Non-zero only when the result could not be encoded.
+// success writes the command result in the requested format.
 func (o *output) success(cmd *command, data any) int {
 	if o.json {
 		if !writeJSONLine(o.stdout, okEnvelope{OK: true, Data: data}) {
@@ -55,8 +54,19 @@ func (o *output) success(cmd *command, data any) int {
 		}
 		return 0
 	}
+	if cmd.dataOutput {
+		line, err := encodeLine(data)
+		if err == nil {
+			_, err = o.stdout.Write(line)
+		}
+		if err != nil {
+			return o.fail(errs.Wrap(errs.Internal, err, "写不出 JSON 结果"))
+		}
+		return 0
+	}
 	if cmd.human != nil {
-		cmd.human(o.stdout, data)
+		// Text fields are translated before the summary is laid out (columns, "标题：原因" lines).
+		cmd.human(o.stdout, i18n.Localize(i18n.LangOf(o.stdout), data))
 	}
 	return 0
 }
@@ -92,5 +102,11 @@ func writeHumanError(w io.Writer, e *errs.Error) {
 	fmt.Fprintf(w, "错误：%s\n", msg)
 	if e.Advice != "" {
 		fmt.Fprintf(w, "建议：%s\n", e.Advice)
+	}
+	if dir := errs.DetailsOf(e)[errs.BootDiagDir]; dir != "" {
+		fmt.Fprintf(w, "开机失败时的客体现场：%s\n", dir)
+	}
+	if dir := errs.DetailsOf(e)[errs.InstallerOverlayBackupDir]; dir != "" {
+		fmt.Fprintf(w, "系统覆盖层备份目录：%s\n", dir)
 	}
 }

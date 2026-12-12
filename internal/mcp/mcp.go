@@ -1,5 +1,3 @@
-//go:build windows
-
 // Package mcp is the Model Context Protocol server of modavd (`modavd mcp`): JSON-RPC 2.0 over stdio, one tool per
 // basic operation of emu.Manager.
 //
@@ -16,9 +14,11 @@
 // that context and suppresses everything still to be sent for the request. Instances are never stopped by the server:
 // cancelling start_instance only stops waiting (killing qemu would lose guest data).
 //
-// Shutdown, at EOF on in or when ctx ends: nothing more is written, and every call is canceled (start / stop just stop
+// Shutdown, at EOF on in, when ctx ends or when an update of the root asks the server to exit (Options.Exit): nothing
+// more is written, and every call is canceled (start / stop just stop
 // waiting) except the tools that write files without stopping half way (create / update / delete_instance,
-// install_apk). The process exits right after Serve returns, so those get up to shutdownWait (30 s) to finish first:
+// install_apk, compact_disk, set_app_proxy). The process exits right after Serve returns, so those get up to
+// shutdownWait (30 s) to finish first:
 // an avd.Delete cut in the middle leaves an instance directory without config.ini that modavd no longer lists nor
 // deletes, an update cut between config.ini and mas-avd.json leaves the two out of step. Within the same bound Serve
 // waits for the canceled calls to return and for their managers' background work (backend.Wait, at most hookWait each
@@ -57,6 +57,9 @@ type Options struct {
 	Version string
 	// Log is the server's own diagnostics (stderr). Never stdout: stdout carries the protocol only.
 	Log *logx.Logger
+	// Exit, when closed, ends the server the way EOF on in does (Serve returns nil): an update of the root is about to
+	// replace this program, and the client's next call starts the new one (update.WatchMCPExit). nil: never.
+	Exit <-chan struct{}
 }
 
 // instructions is handed to the model by the client (initialize / server/discover).
@@ -64,7 +67,8 @@ var instructions = fmt.Sprintf("Manages the ModAVD (patched Android Emulator) in
 	"is fixed by the server's --root; instances are numbered 0-%d except %d. Always shut instances down with "+
 	"stop_instance, which syncs the guest disk first: never kill emulator or qemu processes, that loses recently "+
 	"written game data. start_instance can take minutes and reports progress; delete_instance permanently removes "+
-	"an instance with all its game data.", root.MaxIndex, root.ReservedIndex)
+	"an instance with all its game data. disk_info shows how big an instance's data disk is; trim_disk requests "+
+	"reclamation in a running instance without waiting for guest completion; compact_disk shrinks the file of a stopped one.", root.MaxIndex, root.ReservedIndex)
 
 // progressEvery throttles progress notifications that do not complete a step.
 const progressEvery = time.Second
@@ -78,8 +82,8 @@ const (
 	shutdownGrace = 2 * time.Second
 )
 
-// Serve reads requests from in and writes responses / notifications to out until in reaches EOF (returns nil) or
-// ctx ends (errs.Canceled). Either way it returns only after the file-writing calls in flight have finished, at most
+// Serve reads requests from in and writes responses / notifications to out until in reaches EOF or Options.Exit is
+// closed (returns nil) or ctx ends (errs.Canceled). Either way it returns only after the file-writing calls in flight have finished, at most
 // about shutdownWait later (see the package comment).
 func Serve(ctx context.Context, in io.Reader, out io.Writer, opt Options) error {
 	if opt.NewManager == nil {
@@ -101,6 +105,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opt Options) error 
 type server struct {
 	newBackend    func(log *logx.Logger) (backend, error)
 	log           *logx.Logger
+	exit          <-chan struct{} // Options.Exit
 	info          implementation
 	tools         []*toolDef
 	byName        map[string]*toolDef
@@ -158,6 +163,7 @@ func newServer(opt Options, newBackend func(log *logx.Logger) (backend, error)) 
 	s := &server{
 		newBackend:    newBackend,
 		log:           opt.Log,
+		exit:          opt.Exit,
 		info:          implementation{Name: "modavd", Title: "ModAVD", Version: version},
 		tools:         toolDefs(),
 		byName:        map[string]*toolDef{},
@@ -219,6 +225,10 @@ func (s *server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 				return nil
 			}
 			return errs.Wrap(errs.Internal, err, "读取标准输入失败")
+		case <-s.exit:
+			s.log.Infof("ModAVD 正在更新，MCP 服务退出；客户端重新连接后用的就是新版")
+			s.shutdown(cancelAll, cancelKeep)
+			return nil
 		case <-ctx.Done():
 			s.log.Infof("MCP 服务被中止")
 			s.shutdown(cancelAll, cancelKeep)
@@ -673,6 +683,9 @@ func (s *server) execTool(c *call, t *toolDef, a args) (json.RawMessage, backend
 		return nil, b, err
 	}
 	data, err := encodeJSON(v)
+	if err == nil {
+		data, err = diagnosticToolResult(t.Name, data)
+	}
 	if err != nil {
 		return nil, b, errs.Wrap(errs.Internal, err, "工具结果无法编码成 JSON")
 	}
@@ -682,9 +695,19 @@ func (s *server) execTool(c *call, t *toolDef, a args) (json.RawMessage, backend
 	return data, b, nil
 }
 
-// errorText is the text of an isError result: the Chinese message and advice, then the machine-readable code.
+// errorText is the text of an isError result: the Chinese message and advice, then the machine-readable code,
+// the diagnostic directory and error.details as one JSON object of string values.
 func errorText(e *errs.Error) string {
-	return e.Error() + "\n错误码: " + e.Code
+	text := e.Error() + "\n错误码: " + e.Code
+	details := errs.DetailsOf(e)
+	if dir := details[errs.BootDiagDir]; dir != "" {
+		text += "\n开机失败时的客体现场: " + dir
+	}
+	if len(details) > 0 {
+		data, _ := json.Marshal(details) // map[string]string always encodes
+		text += "\nerror.details: " + string(data)
+	}
+	return text
 }
 
 // progressFunc forwards emu.Progress as notifications/progress. Values must strictly increase: a new step jumps

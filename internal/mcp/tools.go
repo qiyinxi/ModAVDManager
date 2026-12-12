@@ -1,5 +1,3 @@
-//go:build windows
-
 package mcp
 
 import (
@@ -14,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"modavd/internal/appproxy"
 	"modavd/internal/avd"
 	"modavd/internal/emu"
 	"modavd/internal/errs"
@@ -91,7 +90,20 @@ func cpuProp(desc string) prop {
 }
 
 func fpsProp(desc string) prop {
-	return prop{"fps", false, map[string]any{"type": "integer", "enum": avd.FPSChoices, "description": desc}}
+	// no enum and no maximum: another value is taken to a step (avd.ValidateFPS), not refused (ModAVD/ModAVD#286)
+	return prop{"fps", false, map[string]any{"type": "integer", "minimum": avd.MinFPS, "description": desc}}
+}
+
+func resolutionProp(desc string) prop {
+	return prop{"resolution", false, map[string]any{"type": "integer", "enum": avd.ResolutionChoices, "description": desc}}
+}
+
+func dpiProp(desc string) prop {
+	return prop{"dpi", false, map[string]any{"type": "integer", "enum": append([]int{0}, avd.DPIChoices...), "description": desc}}
+}
+
+func orientationProp(desc string) prop {
+	return prop{"orientation", false, map[string]any{"type": "string", "enum": avd.OrientationChoices, "description": desc}}
 }
 
 func timeoutProp(def time.Duration, desc string) prop {
@@ -116,6 +128,7 @@ func newTool(name, title, desc string, ann *annotations, out reflect.Type, props
 	}
 	if out != nil {
 		t.OutputSchema = schemaOf(out)
+		diagnosticToolSchema(name, t.OutputSchema)
 	}
 	return t
 }
@@ -126,7 +139,10 @@ func toolDefs() []*toolDef {
 	return []*toolDef{
 		newTool("list_instances", "List instances",
 			"List every ModAVD instance under the server's root (fixed by --root) with its status (offline / "+
-				"starting / online), adb serial and address, ports and the options of its next boot.",
+				"starting / online), adb serial and address, ports, diagnostics logging state and the options of its next boot. "+
+				"online means Android has booted and the setup after that boot is done; until then the status is starting, with "+
+				"setup_step and setup_progress (0-100); at most 60 s after the setup began it reads online anyway "+
+				"(setup_unfinished names the step still running). Wait for online before working on an instance.",
 			readOnly(), reflect.TypeFor[emu.ListResult](), nil,
 			func(ctx context.Context, b backend, a args, _ func(emu.Progress)) (any, error) {
 				return b.List(ctx)
@@ -134,7 +150,8 @@ func toolDefs() []*toolDef {
 
 		newTool("get_instance", "Get instance",
 			"Get one instance by index: status, adb serial and address, ports, screenshot shared memory and the "+
-				"options of its next boot.",
+				"options of its next boot. status online means Android has booted and the setup after that boot is "+
+				"done (see list_instances: setup_step, setup_progress, setup_unfinished).",
 			readOnly(), reflect.TypeFor[emu.InstanceInfo](), []prop{indexProp(true)},
 			func(ctx context.Context, b backend, a args, _ func(emu.Progress)) (any, error) {
 				i, err := a.reqInt("index")
@@ -146,11 +163,12 @@ func toolDefs() []*toolDef {
 
 		newTool("check_host", "Check host",
 			"Run the host checks a boot depends on: root path, components, emulator build, CPU acceleration, "+
-				"Vulkan driver, free disk and free memory. ready=false means a blocking check failed; each item "+
-				"says why and what to do. Can take up to a minute.",
+				"Vulkan driver and free disk. ready=false means a blocking check failed; each item says why and "+
+				"what to do. Can take up to a minute. Host memory is not checked: a boot the host cannot give the "+
+				"instance's memory fails with insufficient_memory.",
 			readOnly(), reflect.TypeFor[emu.CheckResult](), []prop{
 				{"memory_mb", false, map[string]any{"type": "integer", "minimum": 1, "default": avd.DefaultMemoryMB,
-					"description": "Instance memory in MB to judge free host memory against."}},
+					"description": "Ignored; kept so older callers still work (host memory is not checked)."}},
 				{"refresh", false, map[string]any{"type": "boolean", "default": false,
 					"description": "Run the acceleration check and the Vulkan probe again instead of using results " +
 						"cached by this server (acceleration 2 min, Vulkan 10 min)."}},
@@ -176,10 +194,15 @@ func toolDefs() []*toolDef {
 			}),
 
 		finishing(newTool("create_instance", "Create instance",
-			fmt.Sprintf("Create a new, stopped instance. Omitted options take the defaults (%d MB memory, %d CPU "+
-				"cores, %d GB data partition, %d fps); index defaults to the smallest free one. Memory, CPU and fps "+
+			fmt.Sprintf("Create a new instance and set it up: one headless boot runs the boot setup, the host IME, the "+
+				"first-boot setup and the arm64 execution bridge, then a normal shutdown. Takes a few minutes (progress "+
+				"notifications with a progressToken, counted by the steps done); returns the stopped, ready instance. "+
+				"Until then its status is creating, with creation_progress (0-100) in get_instance / list_instances; a "+
+				"failed setup leaves create_failed (retry with the CLI's create --resume, or delete it). "+
+				"Omitted options take the defaults (%d MB memory, %d CPU "+
+				"cores, automatic data disk, %d fps); index defaults to the smallest free one. Memory and CPU "+
 				"only accept the listed steps; the data partition can later only be made larger (update_instance).",
-				avd.DefaultMemoryMB, avd.DefaultCPU, avd.DefaultDataPartitionGB, avd.DefaultFPS),
+				avd.DefaultMemoryMB, avd.DefaultCPU, avd.DefaultFPS),
 			mutating(false, false), reflect.TypeFor[emu.InstanceInfo](), []prop{
 				{"title", false, map[string]any{"type": "string",
 					"description": "Display name; default: the instance name (" + root.AvdNamePrefix + "<index>)."}},
@@ -187,10 +210,16 @@ func toolDefs() []*toolDef {
 				memoryProp("Guest memory in MB."),
 				cpuProp("CPU cores."),
 				{"data_partition_gb", false, map[string]any{"type": "integer", "minimum": avd.MinDataPartitionGB,
-					"maximum": avd.MaxDataPartitionGB, "description": "Size of the data partition (games) in GB."}},
-				fpsProp("Display refresh rate."),
+					"maximum": avd.MaxDataPartitionGB, "description": fmt.Sprintf("A fixed size of the data partition (games) "+
+						"in GB. Omitted: automatic data disk (%d GB from the start; the disk image is sparse, so the host only "+
+						"pays for what is written).", avd.AutoDataPartitionGB)}},
+				fpsProp("Display refresh rate in Hz: 15, 30 or 60 (default 60; 30 for games locked at 30 fps, 15 for idling). " +
+					"Another value goes to the nearest step below (1-14: 15, above 60: 60) and is logged."),
+				resolutionProp("Display preset: 1080 = 1920×1080 / DPI 280 (default), 720 = 1280×720 / DPI 240."),
+				dpiProp("Display density; 0 (default) = the resolution's own (720p 240, 1080p 280)."),
+				orientationProp("landscape (default) or portrait. Automation such as MAA needs landscape."),
 			},
-			func(ctx context.Context, b backend, a args, _ func(emu.Progress)) (any, error) {
+			func(ctx context.Context, b backend, a args, progress func(emu.Progress)) (any, error) {
 				var req emu.CreateRequest
 				title, err := a.optString("title")
 				if err != nil {
@@ -214,22 +243,52 @@ func toolDefs() []*toolDef {
 				if req.FPS, err = a.optInt("fps"); err != nil {
 					return nil, err
 				}
+				if req.Resolution, err = a.optInt("resolution"); err != nil {
+					return nil, err
+				}
+				if req.DPI, err = a.optInt("dpi"); err != nil {
+					return nil, err
+				}
+				if req.Orientation, err = a.optString("orientation"); err != nil {
+					return nil, err
+				}
+				if progress != nil {
+					req.Progress = func(p emu.Progress) {
+						if p.Step != "done" {
+							p.Message = fmt.Sprintf("新建中 %d%%：%s", p.Percent(), p.Message)
+						}
+						progress(p)
+					}
+				}
 				return b.Create(ctx, req)
 			})),
 
 		finishing(newTool("update_instance", "Update instance",
-			"Change the title, memory, CPU cores, frame rate or data partition size of an instance. The changes take "+
+			"Change the title, memory, CPU cores, frame rate, resolution, DPI, orientation, data disk (a fixed size or automatic), sound or background app retention of an instance. The changes take "+
 				"effect at its next boot (applies_next_boot=true when it is running now).",
 			mutating(true, true), reflect.TypeFor[emu.UpdateResult](), []prop{
 				indexProp(true),
 				{"title", false, map[string]any{"type": "string", "description": "New display name."}},
 				memoryProp("New guest memory in MB."),
 				cpuProp("New CPU core count."),
-				fpsProp("New display refresh rate."),
+				fpsProp("New display refresh rate in Hz: 15, 30 or 60. Another value goes to the nearest step below " +
+					"(1-14: 15, above 60: 60); the result's warnings say so."),
+				resolutionProp("Display preset: 1080 = 1920×1080 / DPI 280, 720 = 1280×720 / DPI 240. Preserves orientation and DPI; next boot."),
+				dpiProp("New display density; 0 = the resolution's own again (720p 240, 1080p 280). Next boot."),
+				orientationProp("New orientation: landscape or portrait. Automation such as MAA needs landscape. Next boot."),
 				{"data_partition_gb", false, map[string]any{"type": "integer", "minimum": avd.MinDataPartitionGB,
 					"maximum": avd.MaxDataPartitionGB, "description": "New data partition size in GB; can only be " +
-						"raised. Game data is kept: the emulator grows the disk at the next boot and the file " +
-						"system is grown online after it."}},
+						"raised, and the data disk then keeps this size (manual). Game data is kept: the emulator grows the " +
+						"disk at the next boot and the file system is grown online after it."}},
+				{"data_disk_auto", false, map[string]any{"type": "boolean", "description": fmt.Sprintf("true: make the data "+
+					"disk automatic (%d GB from the next boot, the host only pays for what is written). Not together with "+
+					"data_partition_gb.", avd.AutoDataPartitionGB)}},
+				{"app_keepalive", false, map[string]any{"type": "boolean", "description": "Keep background apps from the next boot. By default, a third-party app is stopped after 60 continuous seconds in the background. Home, the active keyboard, system apps and Google services are exempt."}},
+				{"sound", false, map[string]any{"type": "string", "enum": avd.SoundModes,
+					"description": "Sound from the next boot: always = host sound and a guest sound card in every boot, " +
+						"windowed or headless; window = only in a boot with the emulator window (a headless boot has no sound " +
+						"card); off = no sound (the default). A boot with a sound card costs some CPU. The boolean of older " +
+						"callers is still accepted: true = always, false = off."}},
 			},
 			func(ctx context.Context, b backend, a args, _ func(emu.Progress)) (any, error) {
 				i, err := a.reqInt("index")
@@ -249,11 +308,32 @@ func toolDefs() []*toolDef {
 				if req.FPS, err = a.optInt("fps"); err != nil {
 					return nil, err
 				}
+				if req.Resolution, err = a.optInt("resolution"); err != nil {
+					return nil, err
+				}
+				if req.DPI, err = a.optInt("dpi"); err != nil {
+					return nil, err
+				}
+				if req.Orientation, err = a.optString("orientation"); err != nil {
+					return nil, err
+				}
 				if req.DataPartitionGB, err = a.optInt("data_partition_gb"); err != nil {
 					return nil, err
 				}
-				if req.Title == nil && req.MemoryMB == nil && req.CPU == nil && req.FPS == nil && req.DataPartitionGB == nil {
-					return nil, errs.New(errs.Usage, "没有要改的选项：title、memory_mb、cpu、fps、data_partition_gb 至少给一项")
+				auto, err := a.optBool("data_disk_auto")
+				if err != nil {
+					return nil, err
+				}
+				req.DataDiskAuto = auto != nil && *auto
+				if req.AppKeepalive, err = a.optBool("app_keepalive"); err != nil {
+					return nil, err
+				}
+				if req.Sound, err = avd.SoundModeJSON(a["sound"]); err != nil {
+					return nil, err
+				}
+				if req.Title == nil && req.MemoryMB == nil && req.CPU == nil && req.FPS == nil && req.Resolution == nil && req.DPI == nil && req.Orientation == nil &&
+					req.DataPartitionGB == nil && !req.DataDiskAuto && req.Sound == nil && req.AppKeepalive == nil {
+					return nil, errs.New(errs.Usage, "没有要改的选项：title、memory_mb、cpu、fps、resolution、dpi、orientation、data_partition_gb、data_disk_auto、sound、app_keepalive 至少给一项")
 				}
 				return b.Update(ctx, i, req)
 			})),
@@ -290,24 +370,33 @@ func toolDefs() []*toolDef {
 
 		newTool("start_instance", "Start instance",
 			fmt.Sprintf("Boot an instance (headless unless window=true) and wait until Android has booted and the "+
-				"per-boot setup is done; usually 25-80 s, at most timeout_s (default %d) for Android to boot. An "+
-				"instance that is already running is adopted. Sends progress notifications when the request has a "+
-				"progressToken. Cancelling the call or reaching timeout_s only stops waiting: the emulator is not "+
-				"killed and keeps booting. Calling start_instance again adopts it and finishes the setup of that "+
-				"boot, one-time steps included (first-boot setup, guest Vulkan fix), before the deadline the "+
-				"error's advice names (launch + max(timeout_s, %d s) + %d min); after it the guest Vulkan fix "+
-				"waits for the next boot. Mounting it restarts zygote, ending every app, so that start mounts it "+
-				"only while no app is in the foreground and no install_apk runs; otherwise it warns and sets "+
-				"setup_pending=true: close the app or let the install finish and call it again before the "+
-				"deadline, or the next boot mounts it.",
+				"per-boot setup is done; usually 25-80 s, at most timeout_s (default %d) for Android to boot. A "+
+				"running instance is adopted as it runs; window naming the other way fails with busy (no switch "+
+				"while it runs: stop it first). Sends progress notifications with a progressToken. Cancelling or "+
+				"reaching timeout_s only stops waiting: the emulator keeps booting, and calling start_instance "+
+				"again before the deadline in the error's advice (launch + max(timeout_s, %d s) + %d min) finishes "+
+				"that boot's setup, one-time steps included (first-boot setup, guest library fixes: Vulkan driver, "+
+				"ARM translation layer). Mounting them restarts zygote (every app ends), so they are mounted only "+
+				"while no app is in the foreground and no install_apk runs; otherwise setup_pending=true: call "+
+				"again before the deadline, or the next boot mounts them.",
 				int(emu.DefaultBootTimeout/time.Second), int(emu.DefaultBootTimeout/time.Second),
 				int(emu.SetupMarkerGrace/time.Minute)),
 			mutating(false, true), reflect.TypeFor[emu.StartResult](), []prop{
 				indexProp(true),
-				{"window", false, map[string]any{"type": "boolean", "default": false,
-					"description": "Boot with the emulator window instead of headless."}},
+				{"window", false, map[string]any{"type": "boolean",
+					"description": "true: with the emulator window; false: headless. Omitted: a boot is headless and a " +
+						"running instance is adopted either way."}},
 				timeoutProp(emu.DefaultBootTimeout, "Seconds to wait for Android to finish booting; when they run "+
 					"out the call fails with a timeout but the emulator keeps booting."),
+				{"launch", false, map[string]any{"type": "string",
+					"description": "App to open once the instance is booted and set up: a package name (its launcher " +
+						"activity is opened) or <package>/<activity> (.Main or a full class name). Only letters, digits, " +
+						"underscores and dots are accepted; a bad name fails before anything boots. An instance that is " +
+						"running already just opens it, except that a package name alone that is in front already is not started " +
+						"again. Waits up to 30 s for the app to be in front. The result's app says how it went (ok with " +
+						"state launched = it had no process, resumed = it was in the background, already-running = it was in " +
+						"front already; or code app_not_installed / app_launch_failed / timeout with message and advice); " +
+						"the instance is up either way, so a failure to open the app is not a tool error."}},
 			},
 			func(ctx context.Context, b backend, a args, progress func(emu.Progress)) (any, error) {
 				i, err := a.reqInt("index")
@@ -315,11 +404,24 @@ func toolDefs() []*toolDef {
 					return nil, err
 				}
 				opt := emu.StartOptions{Progress: progress}
+				launch, err := a.optString("launch")
+				if err != nil {
+					return nil, err
+				}
+				if launch != nil {
+					t, err := emu.ParseAppTarget(*launch)
+					if err != nil {
+						return nil, err
+					}
+					opt.Launch = &t
+				}
 				window, err := a.optBool("window")
 				if err != nil {
 					return nil, err
 				}
-				opt.Window = window != nil && *window
+				if window != nil {
+					opt.Window, opt.Headless = *window, !*window
+				}
 				if opt.Timeout, err = a.timeout(); err != nil {
 					return nil, err
 				}
@@ -330,11 +432,14 @@ func toolDefs() []*toolDef {
 			"Shut an instance down safely: Android shutdown, falling back to sync and console kill; force=true "+
 				"skips the Android shutdown but still syncs first. Always use this instead of killing emulator or "+
 				"qemu processes: a kill without sync loses recently written game data. Stopping an offline "+
-				"instance is not an error. Takes up to about 30 s.",
+				"instance is not an error. A creating instance returns busy unless cancel_create=true, even with force=true. "+
+				"Interrupting creation leaves it create_failed; retry with the CLI's create --resume. Takes up to about 30 s.",
 			mutating(true, true), reflect.TypeFor[emu.StopResult](), []prop{
 				indexProp(true),
 				{"force", false, map[string]any{"type": "boolean", "default": false,
 					"description": "Skip the Android shutdown: sync the guest disk, then kill the emulator."}},
+				{"cancel_create", false, map[string]any{"type": "boolean", "default": false,
+					"description": "Allow interrupting creation. Still shuts Android down normally unless force=true; the result marks interrupted_create."}},
 			},
 			func(ctx context.Context, b backend, a args, _ func(emu.Progress)) (any, error) {
 				i, err := a.reqInt("index")
@@ -345,7 +450,11 @@ func toolDefs() []*toolDef {
 				if err != nil {
 					return nil, err
 				}
-				return b.Stop(ctx, i, emu.StopOptions{Force: force != nil && *force})
+				cancelCreate, err := a.optBool("cancel_create")
+				if err != nil {
+					return nil, err
+				}
+				return b.Stop(ctx, i, emu.StopOptions{Force: force != nil && *force, CancelCreate: cancelCreate != nil && *cancelCreate})
 			}),
 
 		newTool("set_window_visible", "Show or hide window",
@@ -425,6 +534,127 @@ func toolDefs() []*toolDef {
 				}
 				return b.InstallAPK(ctx, i, *path)
 			})),
+
+		newTool("disk_info", "Get data disk size",
+			"Report the size of an instance's data disk (the qcow2 overlay): virtual size, what it occupies on the "+
+				"host, and, for a stopped instance, the guest data it really holds and the estimated saving of "+
+				"compact_disk. A running instance only gets the host size (needs_shutdown=true): the allocated and "+
+				"reclaimable figures need the instance offline and its start lock. During compaction or when locks are "+
+				"unavailable, returns only readable header/host sizes and warnings. Unreadable sizes are omitted. "+
+				"The offline check validates qcow2 metadata; it does not repair the image or check the guest filesystem.",
+			readOnly(), reflect.TypeFor[emu.DiskInfoResult](), []prop{indexProp(true)},
+			func(ctx context.Context, b backend, a args, _ func(emu.Progress)) (any, error) {
+				i, err := a.reqInt("index")
+				if err != nil {
+					return nil, err
+				}
+				return b.DiskInfo(ctx, i)
+			}),
+
+		newTool("trim_disk", "Trim data disk",
+			"Trigger one reclaim of the unused space in a running, booted instance's data disk (guest fstrim via "+
+				"idle maintenance), so the host file can shrink as deleted game data is discarded. The instance "+
+				"must be online and the emulator must support discard (an old emulator build without it fails "+
+				"with unsupported). Success means the request returned, not that guest FITRIM finished or succeeded. "+
+				"The 2-minute timeout bounds only the request. Safe to repeat. To shrink the file fully, stop "+
+				"the instance and use compact_disk.",
+			mutating(false, true), reflect.TypeFor[emu.DiskTrimResult](), []prop{indexProp(true)},
+			func(ctx context.Context, b backend, a args, _ func(emu.Progress)) (any, error) {
+				i, err := a.reqInt("index")
+				if err != nil {
+					return nil, err
+				}
+				return b.DiskTrim(ctx, i)
+			}),
+
+		finishing(newTool("compact_disk", "Compact data disk",
+			"Rewrite a stopped instance's data disk so it keeps only the clusters still in use, then swap it in "+
+				"(the original stays untouched until the final replace). The instance must be offline (stop it "+
+				"with stop_instance first; a running one fails with busy) and must have no snapshots. Can take "+
+				"a long time for a large or slow disk; cancellation remains available. Skips rewriting when the "+
+				"estimated saving is below max(16 MiB, 1% of host usage), after validation and corruption checks. "+
+				"Reports before/after host usage and on_disk_delta_bytes (after minus before; positive means growth). "+
+				"freed_bytes stays nonnegative. Use disk_info first to estimate savings.",
+			mutating(true, false), reflect.TypeFor[emu.DiskCompactResult](), []prop{indexProp(true)},
+			func(ctx context.Context, b backend, a args, _ func(emu.Progress)) (any, error) {
+				i, err := a.reqInt("index")
+				if err != nil {
+					return nil, err
+				}
+				return b.DiskCompact(ctx, i)
+			})),
+
+		newTool("get_app_proxy", "Get per-app proxy",
+			"Get an instance's per-app proxy: whether it is on, the proxy (socks5:// or http://, as the guest reaches "+
+				"it: 10.0.2.2 is the host) and the listed packages, which go through it while every other app goes "+
+				"direct. While the instance runs, guest has the guest daemon's state (rules, whether the proxy "+
+				"answers over TCP and UDP, which listed packages are installed). To see the installed packages, use "+
+				"shell with pm list packages -3.",
+			readOnly(), reflect.TypeFor[emu.AppProxyResult](), []prop{indexProp(true)},
+			func(ctx context.Context, b backend, a args, _ func(emu.Progress)) (any, error) {
+				i, err := a.reqInt("index")
+				if err != nil {
+					return nil, err
+				}
+				return b.AppProxy(ctx, i)
+			}),
+
+		finishing(newTool("set_app_proxy", "Set per-app proxy",
+			"Change an instance's per-app proxy: the listed packages go through the proxy, every other app direct. "+
+				"While the proxy is down the listed apps have no network (they never fall back to direct). A running "+
+				"instance takes it at once (applied=now), a stopped one at its next boot through modavd "+
+				"(applied=next_boot). server \"auto\" takes the host's proxy setting and probes its kind; the first "+
+				"enabled=true without a server does the same. SOCKS5 (best a proxy program's mixed port) also carries "+
+				"UDP; an HTTP proxy only TCP. Overseas games that sign in with Google also need com.google.android.gms "+
+				"listed.",
+			mutating(false, true), reflect.TypeFor[emu.AppProxyResult](), []prop{
+				indexProp(true),
+				{"enabled", false, map[string]any{"type": "boolean", "description": "Turn it on or off (off keeps " +
+					"the server and the list)."}},
+				{"server", false, map[string]any{"type": "string", "description": "socks5://IP:port or " +
+					"http://IP:port; 127.0.0.1 / localhost are stored as the guest's 10.0.2.2; \"auto\": the host's " +
+					"proxy setting. While off, omit server to keep the address or pass an empty string to clear it."}},
+				{"apps", false, map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"maxItems": appproxy.MaxApps, "description": "The whole list of package names (replaces it)."}},
+				{"add_apps", false, map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"description": "Package names to add to the list."}},
+				{"remove_apps", false, map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"description": "Package names to remove from the list."}},
+			},
+			func(ctx context.Context, b backend, a args, _ func(emu.Progress)) (any, error) {
+				i, err := a.reqInt("index")
+				if err != nil {
+					return nil, err
+				}
+				var c appproxy.Change
+				if c.Enabled, err = a.optBool("enabled"); err != nil {
+					return nil, err
+				}
+				if c.Server, err = a.optString("server"); err != nil {
+					return nil, err
+				}
+				if c.Apps, err = a.optStrings("apps"); err != nil {
+					return nil, err
+				}
+				add, err := a.optStrings("add_apps")
+				if err != nil {
+					return nil, err
+				}
+				remove, err := a.optStrings("remove_apps")
+				if err != nil {
+					return nil, err
+				}
+				if add != nil {
+					c.Add = *add
+				}
+				if remove != nil {
+					c.Remove = *remove
+				}
+				if c.Empty() {
+					return nil, errs.New(errs.Usage, "没有要改的：enabled、server、apps、add_apps、remove_apps 至少给一项")
+				}
+				return b.SetAppProxy(ctx, i, c)
+			})),
 	}
 }
 
@@ -502,6 +732,18 @@ func (a args) optString(name string) (*string, error) {
 	var s string
 	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte(`"`)) || json.Unmarshal(raw, &s) != nil {
 		return nil, errs.Newf(errs.Usage, "参数 %s 必须是字符串", name)
+	}
+	return &s, nil
+}
+
+func (a args) optStrings(name string) (*[]string, error) {
+	raw, ok := a[name]
+	if !ok || isNull(raw) {
+		return nil, nil
+	}
+	var s []string // [] decodes to an empty slice, not nil: "clear the list" stays apart from "absent"
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte(`[`)) || json.Unmarshal(raw, &s) != nil {
+		return nil, errs.Newf(errs.Usage, "参数 %s 必须是字符串数组", name)
 	}
 	return &s, nil
 }

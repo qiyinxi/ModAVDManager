@@ -15,12 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"modavd/internal/appproxy"
 	"modavd/internal/buildinfo"
+	"modavd/internal/components"
 	"modavd/internal/emu"
 	"modavd/internal/errs"
 	"modavd/internal/logx"
 	"modavd/internal/mcp"
 	"modavd/internal/root"
+	"modavd/internal/update"
 	"modavd/internal/win"
 )
 
@@ -37,10 +40,15 @@ type fakeManager struct {
 	shell   func(i int, cmd string, timeout time.Duration) (*emu.ShellResult, error)
 	adb     func(i int, args []string, stdout, stderr io.Writer) (int, error)
 	install func(i int, apk string) (*emu.InstallResult, error)
+	launch  func(i int, t emu.AppTarget) (*emu.LaunchResult, error)
 	create  func(req emu.CreateRequest) (*emu.InstanceInfo, error)
 	update  func(i int, req emu.UpdateRequest) (*emu.UpdateResult, error)
-	running func(ctx context.Context) ([]int, error)
-	wait    func(timeout time.Duration)
+	del     func(i int) (*emu.DeleteResult, error)
+
+	freeIndexes func(n int) ([]int, error)
+	space       func() error
+	running     func(ctx context.Context) ([]int, error)
+	wait        func(timeout time.Duration)
 
 	waits []time.Duration // Wait calls (not in calls: most tests count those)
 }
@@ -58,11 +66,12 @@ func (f *fakeManager) callList() []string {
 }
 
 func sampleInstance(i int) emu.InstanceInfo {
+	p := root.PortPlan{Base: root.DefaultPortBase}
 	return emu.InstanceInfo{
 		Index: i, Name: root.AvdName(i), Title: root.AvdName(i), Status: emu.StatusOffline,
-		Serial: root.Serial(i), AdbAddress: "127.0.0.1:" + itoa(root.AdbPort(i)),
-		Ports:  emu.Ports{Console: root.ConsolePort(i), Adb: root.AdbPort(i), Grpc: root.GrpcPort(i)},
-		Config: emu.InstanceConfig{MemoryMB: 6144, CPU: 6, FPS: 60, DataPartitionGB: 64, Width: 1280, Height: 720, DPI: 240},
+		Serial: p.Serial(i), AdbAddress: "127.0.0.1:" + itoa(p.Adb(i)),
+		Ports:  emu.Ports{Console: p.Console(i), Adb: p.Adb(i), Grpc: p.Grpc(i)},
+		Config: emu.InstanceConfig{MemoryMB: 6144, CPU: 6, FPS: 60, DataPartitionGB: 64, DataDiskMode: "manual", Width: 1280, Height: 720, DPI: 240},
 		Path:   `D:\r\avd\` + root.AvdName(i) + ".avd",
 	}
 }
@@ -89,6 +98,11 @@ func (f *fakeManager) Info(ctx context.Context, i int) (*emu.InstanceInfo, error
 	return &in, nil
 }
 
+func (f *fakeManager) Regional(ctx context.Context, i int) (*emu.RegionalResult, error) {
+	f.record("regional " + itoa(i))
+	return &emu.RegionalResult{Index: i, Supported: true, Config: emu.RegionalConfig{Language: "preserve", TimeZone: "preserve"}}, nil
+}
+
 func (f *fakeManager) Create(ctx context.Context, req emu.CreateRequest) (*emu.InstanceInfo, error) {
 	f.record("create")
 	if f.create != nil {
@@ -96,6 +110,27 @@ func (f *fakeManager) Create(ctx context.Context, req emu.CreateRequest) (*emu.I
 	}
 	in := sampleInstance(1)
 	return &in, nil
+}
+
+// FreeIndexes is 1, 2, 3 … (n of them) unless the hook says otherwise.
+func (f *fakeManager) FreeIndexes(n int) ([]int, error) {
+	f.record("free-indexes " + itoa(n))
+	if f.freeIndexes != nil {
+		return f.freeIndexes(n)
+	}
+	out := make([]int, n)
+	for k := range out {
+		out[k] = k + 1
+	}
+	return out, nil
+}
+
+func (f *fakeManager) CreateSpaceError() error {
+	f.record("space")
+	if f.space != nil {
+		return f.space()
+	}
+	return nil
 }
 
 func (f *fakeManager) Update(ctx context.Context, i int, req emu.UpdateRequest) (*emu.UpdateResult, error) {
@@ -108,7 +143,18 @@ func (f *fakeManager) Update(ctx context.Context, i int, req emu.UpdateRequest) 
 
 func (f *fakeManager) Delete(ctx context.Context, i int) (*emu.DeleteResult, error) {
 	f.record("delete " + itoa(i))
+	if f.del != nil {
+		return f.del(i)
+	}
 	return &emu.DeleteResult{Index: i, Name: root.AvdName(i), Path: `D:\r\avd\` + root.AvdName(i) + ".avd"}, nil
+}
+
+func (f *fakeManager) Clone(ctx context.Context, i int, req emu.CloneRequest) (*emu.CloneResult, error) {
+	f.record("clone " + itoa(i) + " " + req.Title)
+	if req.Progress != nil {
+		req.Progress(emu.Progress{Step: "copy", Message: "m", Done: 500, Total: 1000})
+	}
+	return &emu.CloneResult{Source: i, Instance: sampleInstance(2), CopiedBytes: 3 << 30}, nil
 }
 
 func (f *fakeManager) Start(ctx context.Context, i int, opt emu.StartOptions) (*emu.StartResult, error) {
@@ -163,6 +209,31 @@ func (f *fakeManager) Bridge(ctx context.Context, i int, action string) (*emu.Br
 	return &emu.BridgeResult{Index: i, Action: action, Installed: action == "install", Warnings: []string{}}, nil
 }
 
+func (f *fakeManager) DiskTrim(ctx context.Context, i int) (*emu.DiskTrimResult, error) {
+	f.record("disk-trim " + itoa(i))
+	return &emu.DiskTrimResult{Index: i, DiscardMaxBytes: 2147483648}, nil
+}
+
+func (f *fakeManager) DiskInfo(ctx context.Context, i int) (*emu.DiskInfoResult, error) {
+	f.record("disk-info " + itoa(i))
+	const gb = int64(1) << 30
+	if i == 4 { // running: no allocated / reclaimable
+		return &emu.DiskInfoResult{Index: i, Overlay: "x", Running: true, NeedsShutdown: true,
+			LogicalBytes: 8 * gb, OnDiskBytes: new(int64(3 * gb)),
+			Warnings: []string{"实例在运行：已分配和可回收的大小要关机后才能算"}}, nil
+	}
+	alloc, rec := 2*gb, gb
+	return &emu.DiskInfoResult{Index: i, Overlay: "x", LogicalBytes: 8 * gb, OnDiskBytes: new(int64(3 * gb)),
+		ClusterBytes: 65536, AllocatedBytes: &alloc, ReclaimableBytes: &rec}, nil
+}
+
+func (f *fakeManager) DiskCompact(ctx context.Context, i int) (*emu.DiskCompactResult, error) {
+	f.record("disk-compact " + itoa(i))
+	const gb = int64(1) << 30
+	return &emu.DiskCompactResult{Index: i, Overlay: "x", BeforeOnDiskBytes: 3 * gb,
+		AfterOnDiskBytes: 2 * gb, FreedBytes: gb}, nil
+}
+
 func (f *fakeManager) InstallAPK(ctx context.Context, i int, apkPath string) (*emu.InstallResult, error) {
 	f.record("install " + itoa(i) + " " + apkPath)
 	if f.install != nil {
@@ -171,13 +242,48 @@ func (f *fakeManager) InstallAPK(ctx context.Context, i int, apkPath string) (*e
 	return &emu.InstallResult{Index: i, APK: apkPath, Output: "Success"}, nil
 }
 
+func (f *fakeManager) LaunchApp(ctx context.Context, i int, t emu.AppTarget) (*emu.LaunchResult, error) {
+	f.record("launch " + itoa(i) + " " + t.String())
+	if f.launch != nil {
+		return f.launch(i, t)
+	}
+	return &emu.LaunchResult{Instance: i, App: &emu.AppLaunch{Package: t.Package, Component: t.Package + "/.Main", OK: true, State: emu.AppLaunched, Seconds: 1.5}}, nil
+}
+
 func (f *fakeManager) EnsureServers(ctx context.Context) (*emu.ServersResult, error) {
 	f.record("servers")
 	return &emu.ServersResult{AdbServerPort: 20050, AdbServerUp: true, ScriptAdbServerPort: 20049}, nil
 }
 
-func (f *fakeManager) Running(ctx context.Context) ([]int, error) {
-	f.record("running")
+func (f *fakeManager) AppProxy(ctx context.Context, i int) (*emu.AppProxyResult, error) {
+	f.record("proxy " + itoa(i))
+	return &emu.AppProxyResult{Index: i, Apps: []string{}, Notes: []string{}}, nil
+}
+
+// SetAppProxy records the change as "proxy-set <i> on=<bool|-> server=<s|-> apps=<a,b|-> add=<..> remove=<..>".
+func (f *fakeManager) SetAppProxy(ctx context.Context, i int, c appproxy.Change) (*emu.AppProxyResult, error) {
+	on, server, apps := "-", "-", "-"
+	if c.Enabled != nil {
+		on = strconv.FormatBool(*c.Enabled)
+	}
+	if c.Server != nil {
+		server = *c.Server
+	}
+	if c.Apps != nil {
+		apps = strings.Join(*c.Apps, ",")
+	}
+	f.record("proxy-set " + itoa(i) + " on=" + on + " server=" + server + " apps=" + apps + " add=" +
+		strings.Join(c.Add, ",") + " remove=" + strings.Join(c.Remove, ","))
+	return &emu.AppProxyResult{Index: i, Apps: []string{}, Notes: []string{}, Applied: "next_boot"}, nil
+}
+
+func (f *fakeManager) TestAppProxy(ctx context.Context, i int) (*emu.AppProxyTestResult, error) {
+	f.record("proxy-test " + itoa(i))
+	return &emu.AppProxyTestResult{Index: i}, nil
+}
+
+func (f *fakeManager) StopTargets(ctx context.Context) ([]int, error) {
+	f.record("stop-targets")
 	if f.running != nil {
 		return f.running(ctx)
 	}
@@ -206,6 +312,13 @@ type harness struct {
 	rootErr  error // newManager fails with this
 	mcpCall  func(ctx context.Context, in io.Reader, out io.Writer, opt mcp.Options) error
 	resolve  func(string) (*root.Root, error)
+	fetch    func(ctx context.Context, r *root.Root, opt components.Options) (*components.Result, error)
+	stdin    string
+	terminal bool // stdin is a console (components fetch may ask for a source); false like a pipe
+	// update install --after-pid / --reopen (the manager's 更新)
+	waitExit      func(ctx context.Context, pid int, timeout time.Duration) bool
+	updateInstall func(ctx context.Context, u *update.Updater) (*update.Status, error)
+	reopen        func(exe string, args []string) error
 }
 
 type result struct {
@@ -228,8 +341,14 @@ func (h *harness) run(t *testing.T, ctx context.Context, args ...string) result 
 			h.fake.log = log
 			return h.fake, nil
 		},
-		resolveRoot: h.resolve,
-		serveMCP:    h.mcpCall,
+		resolveRoot:     h.resolve,
+		serveMCP:        h.mcpCall,
+		fetchComponents: h.fetch,
+		stdinTerminal:   func(io.Reader) bool { return h.terminal },
+		waitExit:        h.waitExit,
+		updateInstall:   h.updateInstall,
+		updateHandoff:   h.updateInstall,
+		reopen:          h.reopen,
 	}
 	if d.resolveRoot == nil {
 		d.resolveRoot = func(string) (*root.Root, error) { return nil, errs.New(errs.NotFound, "没有根目录") }
@@ -237,7 +356,7 @@ func (h *harness) run(t *testing.T, ctx context.Context, args ...string) result 
 	if d.serveMCP == nil {
 		d.serveMCP = func(context.Context, io.Reader, io.Writer, mcp.Options) error { return nil }
 	}
-	code := run(ctx, args, strings.NewReader(""), &out, &errb, d)
+	code := run(ctx, args, strings.NewReader(h.stdin), &out, &errb, d)
 	return result{code, out.String(), errb.String()}
 }
 
@@ -349,7 +468,8 @@ func TestExitCodes(t *testing.T) {
 	codes := map[string]int{
 		errs.Usage: 2, errs.InvalidArgument: 2, errs.NotFound: 3, errs.NotReady: 4, errs.PrecheckFailed: 4,
 		errs.Unsupported: 4, errs.Busy: 5, errs.AlreadyExists: 5, errs.PortConflict: 5, errs.Timeout: 6,
-		errs.LaunchFailed: 7, errs.Canceled: 8, errs.Internal: 1, errs.MetadataUnreadable: 1,
+		errs.LaunchFailed: 7, errs.Canceled: 8, errs.Internal: 1, errs.MetadataUnreadable: 1, errs.ProxyUnavailable: 9,
+		errs.InsufficientMemory: 10,
 	}
 	for code, want := range codes {
 		for _, jsonMode := range []bool{false, true} {
@@ -477,9 +597,9 @@ func TestStopAllConcurrent(t *testing.T) {
 	if !strings.Contains(r.stdout, `"failed":[{"index":2,"error":{"code":"busy"`) {
 		t.Errorf("stdout = %s", r.stdout)
 	}
-	// The targets come from the process table: no List (private server, getprop, re-registration) before the stops.
+	// Target discovery uses no List (private server, getprop, re-registration) before the stops.
 	calls := h.fake.callList()
-	if calls[0] != "running" || len(calls) != 4 {
+	if calls[0] != "stop-targets" || len(calls) != 4 {
 		t.Errorf("calls = %q", calls)
 	}
 	for _, c := range calls {
@@ -489,7 +609,7 @@ func TestStopAllConcurrent(t *testing.T) {
 	}
 }
 
-func TestStopAllRunningError(t *testing.T) {
+func TestStopAllTargetsError(t *testing.T) {
 	h := newHarness()
 	h.fake.running = func(context.Context) ([]int, error) {
 		return nil, errs.New(errs.MetadataUnreadable, "mas-avd.json 读不了")
@@ -515,225 +635,48 @@ func TestStopAllNoneRunning(t *testing.T) {
 	}
 }
 
-func TestRestart(t *testing.T) {
+// TestRestartRemoved: restart went away in 0.3.0; an old call is told to stop, then start, and reaches no manager.
+func TestRestartRemoved(t *testing.T) {
 	h := newHarness()
-	h.fake.stop = func(ctx context.Context, i int, opt emu.StopOptions) (*emu.StopResult, error) {
-		if !opt.Force {
-			t.Error("force not passed to stop")
+	for _, args := range [][]string{{"restart", "3"}, {"restart", "3", "--window", "--json"}, {"help", "restart"}} {
+		r := h.run(t, nil, args...)
+		if r.code != 2 || strings.Contains(r.stdout+r.stderr, "未知命令") ||
+			!strings.Contains(r.stdout+r.stderr, "modavd restart 已经去掉了") || !strings.Contains(r.stdout+r.stderr, "modavd stop") {
+			t.Errorf("%v: exit %d stdout %s stderr %s", args, r.code, r.stdout, r.stderr)
 		}
-		return &emu.StopResult{Index: i, Method: "force", Warnings: []string{"关机警告"}}, nil
 	}
-	h.fake.start = func(ctx context.Context, i int, opt emu.StartOptions) (*emu.StartResult, error) {
-		if !opt.Window || opt.Timeout != 90*time.Second {
-			t.Errorf("start options = %+v", opt)
-		}
-		return &emu.StartResult{Instance: sampleInstance(i), Launched: true, Warnings: []string{"开机警告"}}, nil
+	if r := h.run(t, nil, "restart", "3", "--json"); !strings.Contains(r.stdout, `"code":"usage"`) {
+		t.Errorf("json: %s", r.stdout)
 	}
-	r := h.run(t, nil, "restart", "3", "--force", "--window", "--timeout", "90", "--json")
-	if r.code != 0 {
-		t.Fatalf("exit %d: %s", r.code, r.stdout)
-	}
-	if got := h.fake.callList(); strings.Join(got, ",") != "stop 3,running,start 3" {
+	if got := h.fake.callList(); len(got) != 0 {
 		t.Errorf("calls = %q", got)
 	}
-	if !strings.Contains(r.stdout, `"warnings":["关机警告","开机警告"]`) {
-		t.Errorf("stdout = %s", r.stdout)
-	}
-	if !strings.Contains(r.stderr, "实例 3 已强制关机（先 sync 再结束），用时 0.0 秒，接着开机") {
-		t.Errorf("stderr = %s", r.stderr)
-	}
-	// A failed stop does not start.
-	h = newHarness()
-	h.fake.stop = func(context.Context, int, emu.StopOptions) (*emu.StopResult, error) {
-		return nil, errs.New(errs.Timeout, "关机超时")
-	}
-	if r := h.run(t, nil, "restart", "3"); r.code != 6 || len(h.fake.callList()) != 1 {
-		t.Errorf("exit %d calls %q", r.code, h.fake.callList())
+	if strings.Contains(h.run(t, nil, "help").stdout, "restart") {
+		t.Error("help still lists restart")
 	}
 }
 
-// fastRestartPoll shortens the wait for qemu to exit for one test.
-func fastRestartPoll(t *testing.T, wait time.Duration) {
-	t.Helper()
-	oldWait, oldPoll := restartExitWait, restartExitPoll
-	restartExitWait, restartExitPoll = wait, 5*time.Millisecond
-	t.Cleanup(func() { restartExitWait, restartExitPoll = oldWait, oldPoll })
-}
-
-func TestRestartWaitsForQemuExit(t *testing.T) {
-	fastRestartPoll(t, 5*time.Second)
+// TestStartWindowFlags: --window / --headless reach Start (the conflict with a running instance is emu's); both at once
+// is a usage error.
+func TestStartWindowFlags(t *testing.T) {
 	h := newHarness()
-	polls := 0
-	h.fake.running = func(context.Context) ([]int, error) {
-		polls++
-		if polls <= 3 {
-			return []int{1, 3}, nil // a qemu that is still ending after a force kill
-		}
-		return []int{1}, nil
+	var got []emu.StartOptions
+	h.fake.start = func(ctx context.Context, i int, opt emu.StartOptions) (*emu.StartResult, error) {
+		got = append(got, opt)
+		return &emu.StartResult{Instance: sampleInstance(i), Launched: true, Warnings: []string{}}, nil
 	}
-	r := h.run(t, nil, "restart", "3", "--force", "--json")
-	if r.code != 0 {
-		t.Fatalf("exit %d: %s %s", r.code, r.stdout, r.stderr)
-	}
-	if got := strings.Join(h.fake.callList(), ","); got != "stop 3,running,running,running,running,start 3" {
-		t.Errorf("calls = %s", got)
-	}
-	if !strings.Contains(r.stderr, "实例 3 的 qemu 进程还没退出，等它退出再开机") || strings.Count(r.stderr, "还没退出") != 1 {
-		t.Errorf("stderr = %s", r.stderr)
-	}
-}
-
-func TestRestartQemuStaysTimesOut(t *testing.T) {
-	fastRestartPoll(t, 50*time.Millisecond)
-	h := newHarness()
-	h.fake.running = func(context.Context) ([]int, error) { return []int{3}, nil } // e.g. an elevated qemu
-	started := time.Now()
-	r := h.run(t, nil, "restart", "3", "--json")
-	if r.code != 6 || !strings.Contains(r.stdout, `"code":"timeout"`) || !strings.Contains(r.stdout, "qemu 进程仍在运行，没有重新开机") {
-		t.Errorf("exit %d stdout %s", r.code, r.stdout)
-	}
-	if time.Since(started) < 50*time.Millisecond {
-		t.Errorf("gave up after %v", time.Since(started))
-	}
-	for _, c := range h.fake.callList() {
-		if strings.HasPrefix(c, "start") {
-			t.Errorf("started an instance whose qemu is still there: %q", h.fake.callList())
+	for _, args := range [][]string{{"start", "3"}, {"start", "3", "--window"}, {"start", "3", "--headless"}} {
+		if r := h.run(t, nil, args...); r.code != 0 {
+			t.Fatalf("%v: exit %d %s", args, r.code, r.stderr)
 		}
 	}
-}
-
-func TestRestartCanceledWhileWaiting(t *testing.T) {
-	fastRestartPoll(t, 5*time.Second)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	h := newHarness()
-	h.fake.running = func(context.Context) ([]int, error) {
-		cancel() // Ctrl+C while the qemu is still there
-		return []int{3}, nil
+	if len(got) != 3 || got[0].Window || got[0].Headless || !got[1].Window || got[1].Headless || got[2].Window || !got[2].Headless {
+		t.Fatalf("options %+v", got)
 	}
-	r := h.run(t, ctx, "restart", "3", "--json")
-	if r.code != 8 || !strings.Contains(r.stdout, `"code":"canceled"`) {
-		t.Errorf("exit %d stdout %s", r.code, r.stdout)
-	}
-	if got := strings.Join(h.fake.callList(), ","); got != "stop 3,running" {
-		t.Errorf("calls = %s", got)
+	if r := h.run(t, nil, "start", "3", "--window", "--headless"); r.code != 2 || len(got) != 3 {
+		t.Errorf("both: exit %d, %d starts", r.code, len(got))
 	}
 }
-
-// fakeStoppedQemu replaces the check whether the process Stop ended still exists: alive answers it, and every
-// process asked about is recorded.
-func fakeStoppedQemu(t *testing.T, alive func(n int) bool) *[]win.Process {
-	t.Helper()
-	saved := stoppedQemuAlive
-	t.Cleanup(func() { stoppedQemuAlive = saved })
-	var mu sync.Mutex
-	var asked []win.Process
-	stoppedQemuAlive = func(p win.Process) bool {
-		mu.Lock()
-		asked = append(asked, p)
-		n := len(asked)
-		mu.Unlock()
-		return alive(n)
-	}
-	return &asked
-}
-
-var stoppedQemu = win.Process{PID: 4242, Name: "qemu-system-x86_64-headless.exe", Created: 133_000_000_000_000_000}
-
-// The qemu Stop terminated no longer counts as the instance's (its runtime file and run lock are gone, so Running
-// omits it) but is still releasing its memory: restart waits for that very process to be gone before it starts.
-func TestRestartWaitsForStoppedProcess(t *testing.T) {
-	fastRestartPoll(t, 5*time.Second)
-	h := newHarness()
-	h.fake.stop = func(ctx context.Context, i int, opt emu.StopOptions) (*emu.StopResult, error) {
-		return &emu.StopResult{Index: i, Method: "sync_kill+terminate", PID: int(stoppedQemu.PID), Process: stoppedQemu,
-			Warnings: []string{}}, nil
-	}
-	asked := fakeStoppedQemu(t, func(n int) bool { return n <= 3 })
-	r := h.run(t, nil, "restart", "3", "--json")
-	if r.code != 0 {
-		t.Fatalf("exit %d: %s %s", r.code, r.stdout, r.stderr)
-	}
-	if got := strings.Join(h.fake.callList(), ","); got != "stop 3,running,running,running,running,start 3" {
-		t.Errorf("calls = %s", got)
-	}
-	if len(*asked) != 4 {
-		t.Errorf("asked %d times", len(*asked))
-	}
-	for _, p := range *asked {
-		if p != stoppedQemu {
-			t.Errorf("asked about %+v, want the stopped qemu", p)
-		}
-	}
-	if strings.Count(r.stderr, "实例 3 的 qemu 进程还没退出，等它退出再开机") != 1 {
-		t.Errorf("stderr = %s", r.stderr)
-	}
-}
-
-// Still there after restartExitWait: a timeout, no start, although Running had long stopped listing it.
-func TestRestartStoppedProcessStaysTimesOut(t *testing.T) {
-	fastRestartPoll(t, 50*time.Millisecond)
-	h := newHarness()
-	h.fake.stop = func(ctx context.Context, i int, opt emu.StopOptions) (*emu.StopResult, error) {
-		return &emu.StopResult{Index: i, Method: "force", PID: int(stoppedQemu.PID), Process: stoppedQemu}, nil
-	}
-	fakeStoppedQemu(t, func(int) bool { return true })
-	r := h.run(t, nil, "restart", "3", "--force", "--json")
-	if r.code != 6 || !strings.Contains(r.stdout, "qemu 进程仍在运行，没有重新开机") {
-		t.Errorf("exit %d stdout %s", r.code, r.stdout)
-	}
-	for _, c := range h.fake.callList() {
-		if strings.HasPrefix(c, "start") {
-			t.Errorf("started while the stopped qemu is still there: %q", h.fake.callList())
-		}
-	}
-}
-
-// An instance that was already offline has no process to wait for: no wait at all.
-func TestRestartAlreadyOffline(t *testing.T) {
-	fastRestartPoll(t, 5*time.Second)
-	h := newHarness()
-	h.fake.stop = func(ctx context.Context, i int, opt emu.StopOptions) (*emu.StopResult, error) {
-		return &emu.StopResult{Index: i, Method: "already_offline"}, nil
-	}
-	r := h.run(t, nil, "restart", "3", "--json")
-	if r.code != 0 || strings.Join(h.fake.callList(), ",") != "stop 3,running,start 3" {
-		t.Errorf("exit %d calls %q", r.code, h.fake.callList())
-	}
-}
-
-// The real check, on this test process itself (never a qemu): the identity is the creation time; without one, the PID
-// and the executable name.
-func TestStoppedQemuAliveReal(t *testing.T) {
-	if stoppedQemuAlive(win.Process{}) {
-		t.Error("no process")
-	}
-	self, ok := win.FindProcess(uint32(os.Getpid()))
-	if !ok || self.Created == 0 {
-		t.Skipf("this process: %+v %v", self, ok)
-	}
-	if !stoppedQemuAlive(self) {
-		t.Errorf("this process %+v", self)
-	}
-	reused := self
-	reused.Created++
-	if stoppedQemuAlive(reused) {
-		t.Error("another creation time: a reused PID, not the stopped process")
-	}
-	noTime := self
-	noTime.Created = 0
-	if !stoppedQemuAlive(noTime) {
-		t.Error("without a creation time, same PID and name")
-	}
-	noTime.Name = "qemu-system-x86_64.exe"
-	if stoppedQemuAlive(noTime) {
-		t.Error("without a creation time, another executable under the PID")
-	}
-	if stoppedQemuAlive(win.Process{PID: 0xFFFFFFFC, Created: 1}) {
-		t.Error("an unused PID")
-	}
-}
-
 func TestShell(t *testing.T) {
 	h := newHarness()
 	h.fake.shell = func(i int, cmd string, timeout time.Duration) (*emu.ShellResult, error) {
@@ -859,7 +802,7 @@ func TestCanceledQueryNeverOK(t *testing.T) {
 func TestCanceledFinalCommandKeepsResult(t *testing.T) {
 	withFakeMemory(t)
 	finals := [][]string{{"stop", "3"}, {"stop", "--all"}, {"create"}, {"set", "3", "--cpu", "4"}, {"delete", "3", "--yes"},
-		{"start", "3"}, {"restart", "3"}, {"window", "3", "show"}, {"install", "3", "x.apk"}, {"version"}, {"help"}}
+		{"start", "3"}, {"window", "3", "show"}, {"install", "3", "x.apk"}, {"version"}, {"help"}}
 	for _, args := range finals {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -986,14 +929,14 @@ func TestHelp(t *testing.T) {
 			t.Errorf("help lacks %s", c.name)
 		}
 	}
-	for _, s := range []string{"--root", "--json", "--quiet", "--verbose", "退出码", "mas_3"} {
+	for _, s := range []string{"--root", "--json", "--quiet", "--verbose", "退出码", "license_declined", "9 更新或组件下载不可用、校验未通过，或代理不可用", "mas_3"} {
 		if !strings.Contains(r.stdout, s) {
 			t.Errorf("help lacks %q", s)
 		}
 	}
 	r = h.run(t, nil, "help", "start")
 	if r.code != 0 || !strings.HasPrefix(r.stdout, "用法：modavd start <i>") || !strings.Contains(r.stdout, "\n选项：\n  --window ") ||
-		!strings.Contains(r.stdout, "  --timeout 秒  最多等") {
+		!strings.Contains(r.stdout, "  --timeout 秒 ") || !strings.Contains(r.stdout, "  最多等 Android 开机多少秒") {
 		t.Errorf("help start: %q", r.stdout)
 	}
 	if r2 := h.run(t, nil, "start", "--help"); r2.stdout != r.stdout {
@@ -1082,23 +1025,89 @@ func TestCommandsReachManager(t *testing.T) {
 	}
 }
 
+// TestCreateFlags: create passes --timeout and a progress printer; --resume takes the index and nothing else.
+func TestCreateFlags(t *testing.T) {
+	h := newHarness()
+	var got []emu.CreateRequest
+	h.fake.create = func(req emu.CreateRequest) (*emu.InstanceInfo, error) {
+		got = append(got, req)
+		if req.Progress != nil {
+			req.Progress(emu.Progress{Step: "create", Message: "后台无头开机", Done: 20, Total: 1000})
+			req.Progress(emu.Progress{Step: "ime", Message: "实例 6 宿主输入法", Done: 357, Total: 1000})
+			req.Progress(emu.Progress{Step: "done", Message: "实例 6 新建完成", Done: 1000, Total: 1000})
+		}
+		in := sampleInstance(1)
+		return &in, nil
+	}
+	r := h.run(t, nil, "create", "--index", "6", "--timeout", "600", "--no-bridge", "--resolution", "720")
+	if r.code != 0 || len(got) != 1 || *got[0].Index != 6 || got[0].Timeout != 600*time.Second || !got[0].NoBridge ||
+		got[0].Resolution == nil || *got[0].Resolution != 720 || got[0].Resume || !strings.Contains(r.stderr, "新建中 2%：后台无头开机") ||
+		!strings.Contains(r.stderr, "新建中 35%：实例 6 宿主输入法") || strings.Contains(r.stderr, "新建中 100%") ||
+		!strings.Contains(r.stderr, "实例 6 新建完成") {
+		t.Fatalf("create: exit %d, %+v, stderr %s", r.code, got, r.stderr)
+	}
+	r = h.run(t, nil, "create", "--resume", "6", "--json")
+	if r.code != 0 || len(got) != 2 || !got[1].Resume || *got[1].Index != 6 {
+		t.Fatalf("resume: exit %d, %+v", r.code, got)
+	}
+	for _, bad := range [][]string{{"create", "--resume", "6", "--memory", "4G"}, {"create", "--resume", "6", "--index", "6"},
+		{"create", "--resume", "6", "--resolution", "1080"}, {"create", "--timeout", "0"}, {"create", "--resume", "5"}} {
+		if r := h.run(t, nil, bad...); r.code != 2 {
+			t.Errorf("%v: exit %d, want 2 (%s)", bad, r.code, r.stderr)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("a refused create reached the manager: %+v", got)
+	}
+}
+
 func TestStatusSubset(t *testing.T) {
 	h := newHarness()
 	h.fake.info = func(i int) (*emu.InstanceInfo, error) {
 		in := sampleInstance(i)
-		in.Status, in.Running, in.Booted, in.PID, in.Busy = emu.StatusOnline, true, true, 4242, "stopping"
+		in.Status, in.Running, in.Booted, in.Window, in.PID, in.Busy = emu.StatusOnline, true, true, true, 4242, "stopping"
 		return &in, nil
 	}
 	r := h.run(t, nil, "status", "3", "--json")
-	want := `{"ok":true,"data":{"index":3,"name":"mas_3","status":"online","running":true,"booted":true,"busy":"stopping","pid":4242}}` + "\n"
+	// where to reach it comes along (ModAVD/ModAVD#75): a root with portBase is not on 20000 + 10 * i
+	const at = `"serial":"emulator-20030","adb_address":"127.0.0.1:20031","ports":{"console":20030,"adb":20031,"grpc":20032}` +
+		`,"data_space":{"free_bytes":0,"total_bytes":0,"checked_at":"","low":false,"host_bytes":0,"host_free_bytes":0,"state":"","message":"","advice":""}`
+	want := `{"ok":true,"data":{"index":3,"name":"mas_3","status":"online","running":true,"booted":true,"window":true,"busy":"stopping","pid":4242,"creation":"","creation_error":"","creation_log":"","creation_progress":0,"setup_step":"","setup_progress":0,"setup_unfinished":"",` + at + `}}` + "\n"
 	if r.stdout != want {
 		t.Errorf("stdout = %s\nwant     %s", r.stdout, want)
 	}
 	h.fake.info = nil
 	r = h.run(t, nil, "status", "3", "--json")
-	want = `{"ok":true,"data":{"index":3,"name":"mas_3","status":"offline","running":false,"booted":false,"busy":"","pid":0}}` + "\n"
+	want = `{"ok":true,"data":{"index":3,"name":"mas_3","status":"offline","running":false,"booted":false,"window":false,"busy":"","pid":0,"creation":"","creation_error":"","creation_log":"","creation_progress":0,"setup_step":"","setup_progress":0,"setup_unfinished":"",` + at + `}}` + "\n"
 	if r.stdout != want {
 		t.Errorf("offline stdout = %s", r.stdout)
+	}
+	// create's setup: AUTO-MAS reads status creating (its boot shows as running and booted) and may read the percentage
+	h.fake.info = func(i int) (*emu.InstanceInfo, error) {
+		in := sampleInstance(i)
+		in.Status, in.Running, in.Booted, in.PID, in.Busy = emu.StatusCreating, true, true, 4242, "creating"
+		in.Creation, in.CreationProgress = "creating", 35
+		return &in, nil
+	}
+	r = h.run(t, nil, "status", "3", "--json")
+	want = `{"ok":true,"data":{"index":3,"name":"mas_3","status":"creating","running":true,"booted":true,"window":false,"busy":"creating","pid":4242,"creation":"creating","creation_error":"","creation_log":"","creation_progress":35,"setup_step":"","setup_progress":0,"setup_unfinished":"",` + at + `}}` + "\n"
+	if r.stdout != want {
+		t.Errorf("creating stdout = %s", r.stdout)
+	}
+	if r = h.run(t, nil, "status", "3"); r.stdout != "实例 3：新建中 35%（PID 4242）\n" {
+		t.Errorf("creating text = %q", r.stdout)
+	}
+	// the after-boot setup: still starting (Android has booted), with the step and how far; online once it is done
+	h.fake.info = func(i int) (*emu.InstanceInfo, error) {
+		in := sampleInstance(i)
+		in.Status, in.Running, in.Booted, in.PID, in.Busy = emu.StatusStarting, true, true, 4242, "starting"
+		in.SetupStep, in.SetupProgress = "ime", 60
+		return &in, nil
+	}
+	r = h.run(t, nil, "status", "3", "--json")
+	want = `{"ok":true,"data":{"index":3,"name":"mas_3","status":"starting","running":true,"booted":true,"window":false,"busy":"starting","pid":4242,"creation":"","creation_error":"","creation_log":"","creation_progress":0,"setup_step":"ime","setup_progress":60,"setup_unfinished":"",` + at + `}}` + "\n"
+	if r.stdout != want {
+		t.Errorf("setup stdout = %s", r.stdout)
 	}
 }
 
@@ -1111,6 +1120,85 @@ func TestInstallMakesPathAbsolute(t *testing.T) {
 	got := h.fake.callList()[0]
 	if !strings.HasPrefix(got, "install 3 ") || !strings.HasSuffix(got, `\pkg\game.apk`) || !strings.Contains(got, ":\\") {
 		t.Errorf("call = %q", got)
+	}
+}
+
+func TestDiskTrim(t *testing.T) {
+	h := newHarness()
+	r := h.run(t, nil, "disk", "3", "trim")
+	if r.code != 0 || r.stdout != "实例 3 已触发磁盘回收（trim）\n" {
+		t.Errorf("text: code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+	}
+	if got := h.fake.callList(); len(got) != 1 || got[0] != "disk-trim 3" {
+		t.Errorf("calls = %q", got)
+	}
+	r = h.run(t, nil, "--json", "disk", "mas_3", "TRIM")
+	if m := envelope(t, r.stdout); m["ok"] != true {
+		t.Errorf("json: %s", r.stdout)
+	}
+	if !strings.Contains(r.stdout, `"discard_max_bytes":2147483648`) {
+		t.Errorf("json data: %s", r.stdout)
+	}
+	// an unknown action is a usage error and reaches no manager
+	h = newHarness()
+	r = h.run(t, nil, "disk", "3", "flatten")
+	if r.code != 2 || len(h.fake.callList()) != 0 {
+		t.Errorf("bad action: code %d calls %q stderr %q", r.code, h.fake.callList(), r.stderr)
+	}
+}
+
+func TestDiskCompact(t *testing.T) {
+	h := newHarness()
+	r := h.run(t, nil, "disk", "3", "compact")
+	if r.code != 0 || r.stdout != "实例 3 整理磁盘完成：覆盖层占用 3.0 GB → 2.0 GB，省下 1.0 GB\n" {
+		t.Errorf("text: code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+	}
+	if got := h.fake.callList(); len(got) != 1 || got[0] != "disk-compact 3" {
+		t.Errorf("calls = %q", got)
+	}
+	r = h.run(t, nil, "--json", "disk", "mas_3", "COMPACT")
+	if m := envelope(t, r.stdout); m["ok"] != true {
+		t.Errorf("json: %s", r.stdout)
+	}
+	for _, s := range []string{`"freed_bytes":1073741824`, `"before_on_disk_bytes":3221225472`, `"after_on_disk_bytes":2147483648`} {
+		if !strings.Contains(r.stdout, s) {
+			t.Errorf("json data lacks %s: %s", s, r.stdout)
+		}
+	}
+}
+
+func TestDiskInfo(t *testing.T) {
+	h := newHarness()
+	r := h.run(t, nil, "disk", "3", "info")
+	want := "实例：3（已关机）\n数据盘逻辑大小：8.0 GB\n覆盖层在宿主上占用：3.0 GB\n" +
+		"已分配（客体实际数据）：2.0 GB\n估计可回收：1.0 GB\n"
+	if r.code != 0 || r.stdout != want {
+		t.Errorf("text: code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+	}
+	if got := h.fake.callList(); len(got) != 1 || got[0] != "disk-info 3" {
+		t.Errorf("calls = %q", got)
+	}
+	r = h.run(t, nil, "--json", "disk", "mas_3", "INFO")
+	if m := envelope(t, r.stdout); m["ok"] != true {
+		t.Errorf("json: %s", r.stdout)
+	}
+	for _, s := range []string{`"logical_bytes":8589934592`, `"on_disk_bytes":3221225472`, `"allocated_bytes":2147483648`,
+		`"reclaimable_bytes":1073741824`, `"needs_shutdown":false`} {
+		if !strings.Contains(r.stdout, s) {
+			t.Errorf("json data lacks %s: %s", s, r.stdout)
+		}
+	}
+	// a running instance: no allocated / reclaimable, the flag and the warning say why
+	h = newHarness()
+	r = h.run(t, nil, "disk", "4", "info")
+	if r.code != 0 || strings.Contains(r.stdout, "估计可回收") || strings.Contains(r.stdout, "已分配（") ||
+		!strings.Contains(r.stdout, "要关机后才能算") || !strings.Contains(r.stdout, "运行中") {
+		t.Errorf("running text: code %d stdout %q", r.code, r.stdout)
+	}
+	r = h.run(t, nil, "--json", "disk", "4", "info")
+	if strings.Contains(r.stdout, "allocated_bytes") || strings.Contains(r.stdout, "reclaimable_bytes") ||
+		!strings.Contains(r.stdout, `"needs_shutdown":true`) {
+		t.Errorf("running json: %s", r.stdout)
 	}
 }
 
