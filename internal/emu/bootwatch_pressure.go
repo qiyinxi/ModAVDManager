@@ -8,6 +8,10 @@ package emu
 
 import (
 	"fmt"
+	"math"
+	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -76,6 +80,8 @@ type pressureState struct {
 	prev      *pressureCounters
 	othersKey *string // the names of the other emulators last written; nil before the first list
 	tight     bool    // the last sample found the computer short of memory (hostmem.System.Tight)
+	processes map[uint32]host.ProcessCounters
+	processAt time.Time
 }
 
 // bootMinutes is how long qemu has run at now: false when its start time is unknown.
@@ -118,6 +124,7 @@ func (w *bootWatch) pressureSample(now time.Time, pm host.ProcessMemory, sys *ho
 			}
 		}
 		w.logOtherEmulators(now, s.BootS, procs)
+		s.TopCPU = st.topCPU(now, procs)
 	}
 	g, gerr := w.probe.paging()
 	if gerr == nil {
@@ -176,7 +183,51 @@ func (w *bootWatch) pressureSample(now time.Time, pm host.ProcessMemory, sys *ho
 	if s.BootS >= 0 {
 		parts = append(parts, fmt.Sprintf("开机后 %d 分钟", s.BootS/60))
 	}
+	if s.TopCPU != nil {
+		parts = append(parts, "宿主 CPU 前几名："+hostmem.CPUText(s.TopCPU))
+	}
 	return s, strings.Join(parts, "；")
+}
+
+// topCPU compares the process CPU counters with the previous one-minute snapshot. It keeps only executable names
+// and the share of total host CPU, so command lines and paths never enter the bootwatch log.
+func (st *pressureState) topCPU(now time.Time, procs []host.ProcessCounters) []hostmem.CPUProcess {
+	previous, previousAt := st.processes, st.processAt
+	st.processes = make(map[uint32]host.ProcessCounters, len(procs))
+	for _, p := range procs {
+		st.processes[p.PID] = p
+	}
+	st.processAt = now
+	if previous == nil || previousAt.IsZero() || !now.After(previousAt) || runtime.NumCPU() <= 0 {
+		return nil
+	}
+	total := uint64(now.Sub(previousAt).Nanoseconds()/100) * uint64(runtime.NumCPU())
+	if total == 0 {
+		return nil
+	}
+	top := make([]hostmem.CPUProcess, 0, 5)
+	for _, p := range procs {
+		old, ok := previous[p.PID]
+		if !ok || old.Created != p.Created || p.Name == "" || p.CPUTime <= old.CPUTime {
+			continue
+		}
+		name := filepath.Base(p.Name)
+		if name == "." || strings.ContainsAny(name, "/\\:\r\n") {
+			continue
+		}
+		pct := math.Round(min(1, float64(p.CPUTime-old.CPUTime)/float64(total))*10000) / 100
+		top = append(top, hostmem.CPUProcess{Name: name, Percent: pct})
+	}
+	sort.Slice(top, func(i, j int) bool {
+		if top[i].Percent != top[j].Percent {
+			return top[i].Percent > top[j].Percent
+		}
+		return top[i].Name < top[j].Name
+	})
+	if len(top) == 0 {
+		return nil
+	}
+	return top[:min(len(top), 5)]
 }
 
 // increase is cur - prev when both were read and the counter did not go back (a wrap or a reset is unknown).
@@ -278,3 +329,4 @@ func (w *bootWatch) logOtherEmulators(now time.Time, bootS int64, procs []host.P
 		logx.Fields{hostmem.OthersField: hostmem.Others{Instance: w.i, QemuPID: w.q.PID, QemuCreated: w.q.Created,
 			BootS: bootS, List: list}})
 }
+
