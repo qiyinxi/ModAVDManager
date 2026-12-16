@@ -71,7 +71,13 @@ var bridgeQemuGoneWait = 30 * time.Second
 // uninstall`) or created the instance without it, so no start puts it back (before a downgrade, say). Absent or
 // anything else: every start that launches the instance makes sure it has the bridge (10-30: users are not meant to
 // install it themselves).
-const bridgeMetaKey = "bridge"
+const bridgeMetaKey = avd.BridgeKey
+
+// bridgeEnabled never grants a capability to an unknown or unsupported engine.
+func bridgeEnabled(kind engine.Kind, disabled bool) bool {
+	spec, ok := engine.For(kind)
+	return ok && spec.Features.Bridge && !disabled
+}
 
 // bridgeWanted: instance i, whose config.ini the caller already read (cfg, avd.Instance.Config), gets the bridge on
 // its starts. Never for an arm64 guest (bridgeGuestSupported); otherwise unless instances.<i>.bridge is false.
@@ -79,22 +85,9 @@ func (m *Manager) bridgeWanted(i int, cfg *avd.Ini) bool {
 	if !bridgeGuestSupported(cfg) {
 		return false
 	}
-	// The engine's capabilities: the new engine's first version has no bridge (and
-	// an unknown engine gets none: engine.For returns empty features).
 	meta := m.Root.InstanceMeta(i)
 	kind, _ := engine.Of(meta)
-	if spec, _ := engine.For(kind); !spec.Features.Bridge {
-		return false
-	}
-	if meta == nil {
-		return true
-	}
-	v := meta.Get(bridgeMetaKey)
-	if v == nil {
-		return true
-	}
-	b, isBool := v.BoolVal()
-	return !isBool || b
+	return bridgeEnabled(kind, avd.BridgeDisabledMeta(meta))
 }
 
 func (m *Manager) setBridgeWanted(i int, on bool) error {

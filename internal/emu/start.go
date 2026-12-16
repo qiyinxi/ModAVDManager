@@ -155,6 +155,13 @@ func (m *Manager) Start(ctx context.Context, i int, opt StartOptions) (*StartRes
 // startBootedStep is the boot part of Start; a test replaces it.
 var startBootedStep = (*Manager).startBooted
 
+// startBridgeWanted uses the instance that passed requireBootableEngine. A second
+// metadata read could silently turn a Next boot into a classic bridge decision.
+func startBridgeWanted(inst *avd.Instance, opt StartOptions) bool {
+	return opt.watchQemu == nil && !opt.NoBridge && bridgeGuestSupported(inst.Config) &&
+		bridgeEnabled(inst.Engine, inst.BridgeDisabled)
+}
+
 // startBooted sets up the boot, including launch prefetch, without opening the app.
 func (m *Manager) startBooted(ctx context.Context, i int, opt StartOptions) (result *StartResult, retErr error) {
 	if err := requireLifecycle(); err != nil {
@@ -194,7 +201,7 @@ func (m *Manager) startBooted(ctx context.Context, i int, opt StartOptions) (res
 	col := &logx.Collector{}
 	mm := m.withLog(col.Sink())
 	// The execution bridge (bridge.go): an instance this start launches gets its boot marker first (bridgeMarker).
-	bridge := opt.watchQemu == nil && !opt.NoBridge && m.bridgeWanted(i, inst.Config)
+	bridge := startBridgeWanted(inst, opt)
 	var ownTask *bridgeBoot // the task this start owns (not one it runs a boot of)
 	if ownsBridgeTask(opt) && (bridge || m.lockHeld(i, bridgeTaskLock)) {
 		// One startup task per instance (bridgeboot.go): a start waits for another one's task (its restarts, its boot
@@ -619,6 +626,9 @@ func (m *Manager) start(ctx context.Context, inst *avd.Instance, opt StartOption
 			m.warnStaleScreenshotShm(i)
 			plan, err := m.prepareLaunch(ctx, inst, settings, launchWindow, opt.kernelSURamdisk)
 			if err != nil {
+				return nil, err
+			}
+			if err := plan.addNextBridgeBootArgs(inst, opt.bridgeMarker, &settings); err != nil {
 				return nil, err
 			}
 			if opt.retrySnapshot != nil {
