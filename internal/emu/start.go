@@ -870,6 +870,7 @@ func (m *Manager) start(ctx context.Context, inst *avd.Instance, opt StartOption
 			"实例 %d 的 linker64 符号名补丁挂没挂上不确定（可能已经挂上）", i).
 			WithAdvice("再运行一次 start 核对；还是不行就重启实例"), unknownState)
 	}
+	m.setupNextBridgeLists(ctx, inst, &settings, mode, opt, bootID)
 	res.FirstBoot = ab.FirstBoot
 	res.ZygoteRestarted = ab.ZygoteRestarted || earlyRestarted
 	// what this boot mounted, the early pass and the setup pass together, a name at most once (the pass that did not

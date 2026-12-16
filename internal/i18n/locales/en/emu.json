@@ -942,6 +942,7 @@
   "执行桥后备镜像记录 %s 损坏，请从该实例的备份恢复": "The execution bridge backing image record %s is corrupted; restore it from this instance's backup",
   "执行桥后备镜像记录 %s 无效，请从该实例的备份恢复": "The execution bridge backing image record %s is invalid; restore it from this instance's backup",
   "执行桥备份缺失或校验失败，未能恢复": "Cannot restore the execution bridge. Its backup is missing or failed verification.",
+  "实例 %d 的执行桥名单未确认，请检查配置和桥版本后再运行 start": "Could not verify the execution bridge lists for instance %d. Check the settings and bridge version, then run start again.",
   "执行桥开机名单 %s 超过 %d 字节，请缩短名单": "Execution bridge boot list %s exceeds %d bytes. Shorten the list.",
   "执行桥开机名单 %s 里有无效的包名": "Execution bridge boot list %s contains an invalid package name",
   "执行桥开机标记或系统覆盖层缺失，请从实例备份恢复": "The execution bridge boot marker or system overlay is missing. Restore the instance from a backup.",

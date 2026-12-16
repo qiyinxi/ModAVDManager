@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	nextBridgeModuleVersion = 8
+	nextBridgeModuleVersion = 9
 	nextShimName            = "libmodavd_bridge.so"
 	nextGateName            = "libmodavd_gate_next.so"
 	nextShimPath            = "bridge/" + nextShimName
@@ -21,13 +21,13 @@ const (
 	nextBridgeMarker        = "MODAVD_BRIDGE_FILES"
 )
 
-// ModAVD/ModAVD 2c95a0de, bridge/ built with -Next, NDK r27c x86_64.
+// ModAVD/ModAVD 8ba07808, bridge/ built with -Next, NDK r27c x86_64.
 // This pair is independent of the Classic payload and KernelSU itself.
 // Staging both files is NOT permission to change the boot-time entry.
 func nextBridgeProfile() kernelsu.Profile {
 	return kernelsu.Profile{Files: []kernelsu.File{
-		{Name: nextShimName, Size: 14424, SHA256: "fd8f06d6a45d1d73d0f9932341f0c7977d541be2f25413ca11c5b0c05188e4c8"},
-		{Name: nextGateName, Size: 25136, SHA256: "357cb3c0da2a8839a74ef3e3d8acfb64eb4bfe31e4feda51f266f7919761503f"},
+		{Name: nextShimName, Size: 15208, SHA256: "599da863069235a79e02df211984a72cd351e742df7abc99efb1c9796f00ed67"},
+		{Name: nextGateName, Size: 28016, SHA256: "2536e36ec972981547767aef2726c3e7b221189ed885a7be7c5959db32402ebe"},
 	}}
 }
 
