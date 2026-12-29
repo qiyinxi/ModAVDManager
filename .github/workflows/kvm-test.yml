@@ -1,0 +1,29 @@
+name: KVM ioctl test
+
+on:
+  push:
+    branches: [test/1045-kvm]
+
+permissions:
+  contents: read
+
+jobs:
+  kvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: |
+          uname -r; grep -m1 'model name' /proc/cpuinfo; grep -m1 -o -w ibt /proc/cpuinfo || echo 'no ibt flag'
+          sudo apt-get install -yq cpuid strace >/dev/null 2>&1 || true
+          sudo chmod 666 /dev/kvm; ls -l /dev/kvm
+          go test -count=1 -v -run KVM ./internal/linux
+          go test -count=1 -v -run 'TestStockKernelSUWithIBT|TestStockDigitalis' ./internal/emu/ksu
+          go test -c -o linux.test ./internal/linux
+          strace -f -e trace=ioctl,openat ./linux.test -test.run OnThisHost 2>&1 | grep -E 'kvm|KVM' || true
