@@ -42,6 +42,9 @@ func BusyPorts(ports []int) ([]int, error)       { return linux.BusyPorts(ports)
 func DiskFree(path string) (uint64, error) { return posix.AvailableBytes(path) }
 func MonotonicMS() int64                   { return linux.MonotonicMS() }
 
+// KVMGuestIBT reports whether KVM offers its guests Indirect Branch Tracking.
+func KVMGuestIBT() (bool, error) { return linux.KVMGuestIBT() }
+
 // Windows listener quirks and macOS Metal devices do not apply on Linux.
 func OddListenerState(int) (uint32, bool)            { return 0, false }
 func MetalDevices(context.Context) ([]string, error) { return nil, errUnsupported }

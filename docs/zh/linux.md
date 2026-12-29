@@ -120,6 +120,8 @@ Linux Next 以 `-no-window -no-qt` 启动预览版引擎。要从管理器或用
 
 Linux x64 整包在 `ui/flutter/data/engine-next/` 下自带 Digitalis 和 KernelSU。准备好上面的 Android SDK 和系统镜像后即可使用。使用外部 `sdkRoot` 也从整包读取这两个组件。整包更新会一起更新它们，保留 SDK 中的文件。KernelSU 仅在 Android 客体内加载，**客体 ADB shell 可获得 root**，普通应用默认没有授权。要关闭，请在实例 `modavd.toml` 的 `[guest]` 下设 `next_kernelsu = "off"` 后冷启动。
 
+较新的英特尔处理器（如 12 代酷睿）有 IBT（间接分支跟踪）防护，Linux 6.18 起 KVM 会把它交给 Android 客体。当前的 KernelSU 模块遇到它会让客体内核崩溃、反复重启（[ModAVD#1045](https://github.com/ModAVD/ModAVD/issues/1045)）。管理器在开机前向 KVM 查询。遇到这种电脑时，`next_kernelsu` 省略或设为 `"auto"` 的实例不加载 KernelSU，改用 Google 转译并给出提示。明确设为 `"on"` 的实例照常加载，但会警告，开机时如果内核反复崩溃会直接报错。模块换成修好的版本后，默认设置会重新加载 KernelSU。
+
 单独的管理器、FlutterUI 预览包或旧版整包没有这些文件时，可在 SDK 的 `emulator/engine-next/kernelsu/3.3.2/android16-6.12/` 下准备 `ksuinit`、`ksud` 和 `kernelsu.ko`。转译和机型功能都无需 `manager.apk`。Linux Next 默认使用系统机型。实验性的机型选择需要 Google Play 镜像、匹配的内核和校验通过的 KernelSU。
 
 请先备份实例，在该实例的 `modavd.toml` 的 `[guest]` 下明确设置 `next_kernelsu = "on"`，再从机型列表选择内置预设。机型只影响 Android 报告的制造商、品牌和型号，不会改变实际硬件或保证游戏开放高帧率。

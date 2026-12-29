@@ -14,6 +14,7 @@ import (
 	"modavd/internal/engine"
 	"modavd/internal/errs"
 	"modavd/internal/instsettings"
+	"modavd/internal/logx"
 	"modavd/internal/root"
 )
 
@@ -221,10 +222,9 @@ func TestStockDigitalisPreflight(t *testing.T) {
 	}
 }
 
-func TestStockDigitalisGuestFallback(t *testing.T) {
-	in := stockPlayInstance(t)
-	r, _, d := playTestComponent(t)
-	writeTranslatorManifest(t, r, d.Digest)
+// writeStockKernel puts an image kernel in place that says which KernelSU module it needs.
+func writeStockKernel(t *testing.T, r *root.Root) {
+	t.Helper()
 	kernel := filepath.Join(r.RuntimeSDK(), root.NextSystemImageTarget(), "kernel-ranchu")
 	if err := os.MkdirAll(filepath.Dir(kernel), 0700); err != nil {
 		t.Fatal(err)
@@ -236,6 +236,13 @@ func TestStockDigitalisGuestFallback(t *testing.T) {
 	if err := os.WriteFile(kernel, header, 0600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestStockDigitalisGuestFallback(t *testing.T) {
+	in := stockPlayInstance(t)
+	r, _, d := playTestComponent(t)
+	writeTranslatorManifest(t, r, d.Digest)
+	writeStockKernel(t, r)
 	m := SelectStockModules(in, instsettings.Defaults())
 	if _, err := m.CheckDigitalis(r); err != nil {
 		t.Fatal(err)
@@ -282,5 +289,65 @@ func TestStockDigitalisGuestFallback(t *testing.T) {
 	cancel()
 	if reason, err := (Service{Root: r}).PrepareStockModules(ctx, in, m); reason != "" || errs.CodeOf(err) != errs.Canceled {
 		t.Fatal(reason, err)
+	}
+}
+
+func TestStockKernelSUWithIBT(t *testing.T) {
+	r, _, d := playTestComponent(t)
+	writeTranslatorManifest(t, r, d.Digest)
+	writeStockKernel(t, r)
+	profile, dir, err := (Service{Root: r}).NextKernelSU()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !profile.CrashesWithIBT() {
+		t.Skip("the pinned KernelSU module runs with IBT")
+	}
+	old := guestIBT
+	t.Cleanup(func() { guestIBT = old })
+	for _, tc := range []struct {
+		name, config string
+		ibt          bool
+		kvm          error
+		load         bool   // KernelSU is still wanted: without its files here, that is NextRamdisk's error
+		warn         string // what the warning must contain, "" for none about IBT
+	}{
+		{"auto", "", true, nil, false, "本次不加载 KernelSU"},
+		{"auto written out", "next_kernelsu = 'auto'", true, nil, false, "本次不加载 KernelSU"},
+		{"pinned translator", "next_translator = 'digitalis'", true, nil, false, "本次不加载 KernelSU"},
+		{"on", "next_kernelsu = 'on'", true, nil, true, "按 next_kernelsu = \"on\" 加载"},
+		{"off", "next_kernelsu = 'off'", true, nil, false, ""},
+		{"no IBT", "", false, nil, true, ""},
+		{"KVM does not answer", "", false, os.ErrPermission, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			guestIBT = func() (bool, error) { return tc.ibt, tc.kvm }
+			in := stockPlayInstance(t)
+			if err := os.WriteFile(instsettings.Path(in.Dir), []byte("[guest]\n"+tc.config+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			settings, _ := instsettings.Load(in.Dir, nil)
+			var said []string
+			s := Service{Root: r, Log: logx.New(func(level logx.Level, msg string) {
+				if level == logx.Warn {
+					said = append(said, msg)
+				}
+			})}
+			m, ramdisk, err := s.PlanStockModules(in, settings)
+			if ramdisk != "" || !tc.load && (m.Any() || err != nil) {
+				t.Fatalf("modules %+v ramdisk %q error %v", m, ramdisk, err)
+			}
+			warned := strings.Join(said, "\n")
+			// Loading was tried: the missing files are reported, as an error or as the automatic fallback.
+			if tried := err != nil || strings.Contains(warned, "KernelSU 启动文件"); tried != tc.load {
+				t.Errorf("tried to load = %v, want %v (%v, %q)", tried, tc.load, err, warned)
+			}
+			if tc.warn == "" && strings.Contains(warned, "IBT") || !strings.Contains(warned, tc.warn) {
+				t.Errorf("warnings %q, want %q", warned, tc.warn)
+			}
+		})
+	}
+	if _, err := os.Stat(dir); err == nil {
+		t.Fatal("the test component carries KernelSU files")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"modavd/internal/avd"
 	emuboot "modavd/internal/emu/boot"
 	"modavd/internal/emu/contract"
+	emudiag "modavd/internal/emu/diag"
 	"modavd/internal/engine"
 	"modavd/internal/errs"
 	"modavd/internal/host"
@@ -109,6 +110,18 @@ func (m *Manager) waitBoot(ctx context.Context, i int, timeout time.Duration, em
 	if report != nil && input.UseRegistrationHint() {
 		updates.PackagedReported = report.Reported
 	}
+	if ok && k.Runtime().Process == engine.LinuxNextProcess {
+		// KVM gives the guest IBT where the processor has it. A module that trips over it panics every boot
+		// (ModAVD/ModAVD#1045): say so at once instead of waiting out the timeout.
+		var checked time.Time
+		updates.Crashed = func() error {
+			if time.Since(checked) < bootCrashCheckEvery {
+				return nil
+			}
+			checked = time.Now()
+			return emudiag.GuestIBTPanicError(i, m.Root.LogsDir(), logPath)
+		}
+	}
 	if trace := bootTiming(ctx); trace != nil {
 		updates.FirstAnswer = func() {
 			recordTransport()
@@ -127,6 +140,9 @@ func (m *Manager) waitBoot(ctx context.Context, i int, timeout time.Duration, em
 	}
 	return emuboot.Wait(ctx, input, processes, device, updates, onQemu, stopSeen, early)
 }
+
+// bootCrashCheckEvery: how often the boot wait reads this boot's emulator log for a guest kernel that keeps panicking.
+const bootCrashCheckEvery = 5 * time.Second
 
 // bootReportPoll: how often the boot wait looks at bootcompleted.ini between two polls (a stat, no adb).
 var bootReportPoll = 100 * time.Millisecond

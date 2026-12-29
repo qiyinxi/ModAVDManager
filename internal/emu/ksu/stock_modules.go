@@ -12,6 +12,7 @@ import (
 	"modavd/internal/emu/guestfix"
 	"modavd/internal/engine"
 	"modavd/internal/errs"
+	"modavd/internal/host"
 	"modavd/internal/instsettings"
 	"modavd/internal/kernelsu"
 )
@@ -91,12 +92,37 @@ func (s Service) PlanStockModules(in *avd.Instance, settings instsettings.Settin
 	if !m.Any() {
 		return m, "", nil
 	}
+	if s.kernelSUCrashesWithIBT(in.Index) {
+		if !stockKernelSUOptIn(in, settings) {
+			s.Log.Warnf("实例 %d 本次不加载 KernelSU，使用 Google 转译：这台电脑会给安卓开启处理器的 IBT 防护，当前的 KernelSU 模块遇到它会让安卓反复重启", in.Index)
+			return StockModules{}, "", nil
+		}
+		s.Log.Warnf("实例 %d 按 next_kernelsu = \"on\" 加载 KernelSU，但这台电脑会给安卓开启处理器的 IBT 防护，当前的模块遇到它会让安卓反复重启。开不了机时请把 next_kernelsu 改为 auto 或 off 后冷启动", in.Index)
+	}
 	ramdisk, err := s.NextRamdisk()
 	if err != nil && m.autoDigitalis && !m.Profile && !m.Linker {
 		s.Log.Warnf("实例 %d 本次使用 Google 转译：%v", in.Index, err)
 		return StockModules{}, "", nil
 	}
 	return m, ramdisk, err
+}
+
+// guestIBT is host.KVMGuestIBT (a variable for the tests).
+var guestIBT = host.KVMGuestIBT
+
+// kernelSUCrashesWithIBT reports whether loading the pinned KernelSU module would panic the guest: the module calls
+// what IBT refuses, and KVM gives the guest IBT. Without an answer KernelSU loads as before. The emulator opens the
+// same /dev/kvm, so there is hardly a boot to protect then, and older kernels must not lose KernelSU over a guess.
+func (s Service) kernelSUCrashesWithIBT(i int) bool {
+	profile, _, err := s.NextKernelSU()
+	if err != nil || !profile.CrashesWithIBT() {
+		return false // NextRamdisk reports the error
+	}
+	ibt, err := guestIBT()
+	if err != nil {
+		s.Log.Infof("实例 %d 没能向 KVM 查询 IBT 防护，照常加载 KernelSU：%v", i, err)
+	}
+	return ibt
 }
 
 // PrepareStockModules stages selected modules together. An automatic

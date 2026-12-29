@@ -51,7 +51,9 @@ type Reporting struct {
 	// PackagedReported reports only a complete engine marker appended by this launch.
 	PackagedReported func() bool
 	FirstAnswer      func()
-	Progress         func(time.Duration, bool) bool
+	// Crashed is the error of a guest that cannot finish this boot, nil while it still may. Asked while adb does not answer.
+	Crashed  func() error
+	Progress func(time.Duration, bool) bool
 }
 
 var ErrClosing = errs.Wrap(errs.Canceled, context.Canceled, "已取消")
@@ -155,6 +157,11 @@ func Wait(ctx context.Context, in Request, p Processes, d Device, b Reporting, o
 			}
 			if done {
 				return q, nil
+			}
+			if !answered && b.Crashed != nil {
+				if err := b.Crashed(); err != nil {
+					return host.Process{}, err
+				}
 			}
 			if in.PackagedLauncher && answered && d.Authorized != nil {
 				d.Authorized()

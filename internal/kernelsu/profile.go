@@ -97,6 +97,17 @@ func (p Profile) NextDir(engineDir string) string {
 	return filepath.Join(engineDir, "kernelsu", p.Version, p.KMI)
 }
 
+// ibtCrashLKM is the kernelsu.ko of ModAVDKernelSU v1.0.0 for Android 17. It calls kernel functions the kernel itself
+// never calls indirectly through pointers. A guest whose processor has Indirect Branch Tracking (IBT) refuses that: its
+// kernel panics as soon as the module loads, on every boot (ModAVD/ModAVD#1045).
+const ibtCrashLKM = "5b2d2d3fe24ae8e197029721ed75fc74bea59db92e1e8e0555ae785b48cbb9e0"
+
+// CrashesWithIBT reports whether this profile's kernelsu.ko panics a guest with IBT. It goes by the pinned digest:
+// pinning a later module is all it takes to have KernelSU loaded there again.
+func (p Profile) CrashesWithIBT() bool {
+	return slices.ContainsFunc(p.Files, func(f File) bool { return f.IsLKM && f.SHA256 == ibtCrashLKM })
+}
+
 // ReadVerified returns exactly the bytes checked against the bundled manifest.
 func (p Profile) ReadVerified(dir, name string) ([]byte, error) {
 	for _, file := range p.Files {

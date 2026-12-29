@@ -204,3 +204,30 @@ func TestWaitRegistrationRespectsDeadline(t *testing.T) {
 		}
 	})
 }
+
+// A guest that cannot finish its boot ends the wait at once, but never one that answers.
+func TestCrashedGuestEndsTheWait(t *testing.T) {
+	crash := errors.New("guest kernel panic")
+	for _, answers := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			q := host.Process{PID: 42, Created: 100}
+			start, probes := time.Now(), 0
+			proc := Processes{
+				Find:    func() (host.Process, bool, error) { return q, true, nil },
+				Stopped: func(host.Process) bool { return false },
+				Closing: func(host.Process) bool { return false },
+			}
+			d := Device{Probe: func(context.Context, bool) (bool, bool) { probes++; return probes == 20, answers }}
+			b := Reporting{Crashed: func() error {
+				if time.Since(start) < 5*time.Second {
+					return nil
+				}
+				return crash
+			}}
+			_, err := Wait(t.Context(), Request{PackagedLauncher: true, Emulator: &q, Timeout: time.Minute, Poll: time.Second, ReportPoll: 100 * time.Millisecond}, proc, d, b, nil, nil, nil)
+			if answers && (err != nil || probes != 20) || !answers && (err != crash || time.Since(start) != 5*time.Second) {
+				t.Fatalf("answers=%v: error %v after %v and %d probes", answers, err, time.Since(start), probes)
+			}
+		})
+	}
+}

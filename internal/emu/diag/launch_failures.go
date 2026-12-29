@@ -1,6 +1,7 @@
 package diag
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -120,9 +121,43 @@ func hypervisorDenied(e *errs.Error) error {
 	return errs.WithDetail(e.WithAdvice(hypervisorDeniedAdvice), errs.Reason, errs.HypervisorAccessDenied)
 }
 
-// BootTimeoutError is the boot wait's error when Android did not finish booting within timeout: a timeout, which
-// names Windows refusing the virtual machine when the emulator log of this boot says so (bootHypervisorDenied).
+// missingENDBR matches what the guest kernel prints when Indirect Branch Tracking (IBT) stops an indirect call, and
+// the panic it ends in (arch/x86/kernel/cet.c, ModAVD/ModAVD#1045). The guest reboots into the same panic, so Android
+// never comes up. Both lines are required: a kernel booted with ibt=warn goes on.
+var missingENDBR = regexp.MustCompile(`(?s)(Missing ENDBR: [^\s]+).*?Kernel panic - not syncing`)
+
+// GuestIBTPanicError is the error of a boot whose emulator log says the guest kernel panicked over IBT, nil for any
+// other. KernelSU's module is named when it was being loaded: that is the known cause.
+func GuestIBTPanicError(i int, logsDir, logPath string) error {
+	if logPath == "" {
+		return nil
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		return nil
+	}
+	m := missingENDBR.FindSubmatchIndex(b)
+	if m == nil {
+		return nil
+	}
+	output := string(b[m[2]:m[3]]) + "\n" + logsDir
+	if !bytes.Contains(b[:m[0]], []byte("KernelSU: ")) {
+		return errs.Newf(errs.LaunchFailed, "实例 %d 启动失败：安卓内核触发处理器的 IBT 防护后崩溃，一直在重启", i).
+			WithAdvice("请关闭实例，并把这次的模拟器日志反馈给 ModAVD").WithOutput(output)
+	}
+	return errs.WithBootResult(
+		errs.Newf(errs.LaunchFailed, "实例 %d 启动失败：KernelSU 模块触发了处理器的 IBT 防护，安卓内核崩溃，一直在重启", i).
+			WithAdvice("请关闭实例，把实例目录中 modavd.toml 的 next_kernelsu 改为 off，再重新开机").WithOutput(output),
+		errs.BootResultKernelSUSetupFailed)
+}
+
+// BootTimeoutError is the boot wait's error when Android did not finish booting within timeout: a guest kernel that
+// keeps panicking over IBT (GuestIBTPanicError), else a timeout, which names Windows refusing the virtual machine when
+// the emulator log of this boot says so (bootHypervisorDenied).
 func BootTimeoutError(i int, timeout time.Duration, logsDir, logPath string) error {
+	if err := GuestIBTPanicError(i, logsDir, logPath); err != nil {
+		return err
+	}
 	if bootHypervisorDenied(logPath) {
 		return hypervisorDenied(errs.Newf(errs.Timeout, "ModAVD 实例 %d 启动超时（%.0f 秒）：Windows 拒绝了创建虚拟机", i, timeout.Seconds()).
 			WithOutput("WHPX hr=80070005\n" + logsDir + "\n" + LogTail(logPath, 8)))

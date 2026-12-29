@@ -192,3 +192,50 @@ func TestHypervisorDenied(t *testing.T) {
 		t.Error("no log: denied")
 	}
 }
+
+func TestGuestIBTPanic(t *testing.T) {
+	dir := testutil.TempDir(t)
+	write := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	const ksu = "[    2.101010][    T1] KernelSU: initializing symbol resolver\r\n"
+	const endbr = "[    2.101020][    T1] Missing ENDBR: kallsyms_on_each_match_symbol+0x0/0x110\r\n" +
+		"[    2.101030][    T1] kernel BUG at arch/x86/kernel/cet.c:132!\r\n"
+	const panicked = "[    2.101040][    T1] Kernel panic - not syncing: Fatal exception\r\n"
+	const reboot = "[    0.000000][    T0] Linux version 6.12.81-android16-6\r\n"
+
+	loop := write("loop.log", reboot+ksu+endbr+panicked+reboot+ksu+endbr+panicked)
+	for name, err := range map[string]error{
+		"while waiting": GuestIBTPanicError(3, "logs", loop),
+		"on timeout":    BootTimeoutError(3, 300*time.Second, "logs", loop),
+	} {
+		e := errs.As(err)
+		if e == nil || e.Code != errs.LaunchFailed || errs.BootResultOf(err) != errs.BootResultKernelSUSetupFailed ||
+			!strings.Contains(e.Message, "KernelSU") || !strings.Contains(e.Advice, "next_kernelsu") ||
+			e.Output != "Missing ENDBR: kallsyms_on_each_match_symbol+0x0/0x110\nlogs" {
+			t.Errorf("%s: %+v", name, e)
+		}
+	}
+	// Another module may trip over IBT too: KernelSU is not blamed for it.
+	if e := errs.As(GuestIBTPanicError(3, "logs", write("other.log", reboot+endbr+panicked+ksu))); e == nil ||
+		strings.Contains(e.Message+e.Advice, "KernelSU") || errs.BootResultOf(e) != "" {
+		t.Errorf("without KernelSU: %+v", e)
+	}
+	for name, path := range map[string]string{
+		"no log":           "",
+		"missing log":      filepath.Join(dir, "missing.log"),
+		"ordinary boot":    write("ok.log", reboot+ksu+"[    2.2][    T1] KernelSU: hook_manager\r\n"),
+		"another panic":    write("panic.log", reboot+ksu+panicked),
+		"only a warning":   write("warn.log", reboot+ksu+endbr),
+		"panic before it":  write("before.log", panicked+reboot+endbr),
+		"half-written log": write("half.log", reboot+ksu+"[    2.101020][    T1] Missing EN"),
+	} {
+		if err := GuestIBTPanicError(3, "logs", path); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

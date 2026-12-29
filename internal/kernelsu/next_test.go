@@ -145,3 +145,16 @@ func TestNextRamdiskFirstProgram(t *testing.T) {
 		t.Fatal(got, inodes)
 	}
 }
+
+func TestCrashesWithIBT(t *testing.T) {
+	with := func(sha string) Profile {
+		return Profile{Files: []File{{Name: "ksuinit", SHA256: ibtCrashLKM}, {Name: "kernelsu.ko", IsLKM: true, SHA256: sha}}}
+	}
+	if !with(ibtCrashLKM).CrashesWithIBT() {
+		t.Error("the v1.0.0 module is not recognized")
+	}
+	// Pinning any other module ends it without a second change.
+	if with("fixed").CrashesWithIBT() || (Profile{}).CrashesWithIBT() {
+		t.Error("another module is taken for the v1.0.0 one")
+	}
+}
