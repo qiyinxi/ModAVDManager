@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
@@ -42,13 +43,21 @@ func TestKVMCPUIDIBT(t *testing.T) {
 }
 
 func TestKVMGuestIBTOnThisHost(t *testing.T) {
-	got, err := KVMGuestIBT()
+	cpuid, err := kvmSupportedCPUID()
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		t.Skip(err)
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every x86-64 processor KVM runs on has leaf 1 with long-known bits: the answer is really parsed.
+	const fpuTSCSSE2 = 1 | 1<<4 | 1<<26
+	if !slices.ContainsFunc(cpuid.entries[:cpuid.nent], func(e kvmCPUIDEntry) bool {
+		return e.function == 1 && e.edx&fpuTSCSSE2 == fpuTSCSSE2
+	}) {
+		t.Fatalf("no plausible leaf 1 in %d entries", cpuid.nent)
+	}
+	got := cpuid.ibt()
 	info, err := os.ReadFile("/proc/cpuinfo")
 	if err != nil {
 		t.Fatal(err)
@@ -57,5 +66,5 @@ func TestKVMGuestIBTOnThisHost(t *testing.T) {
 	if host := strings.Contains(string(info), " ibt"); got && !host {
 		t.Fatal("KVM offers IBT on a processor without it")
 	}
-	t.Logf("KVM offers IBT: %v", got)
+	t.Logf("%d entries, KVM offers IBT: %v", cpuid.nent, got)
 }

@@ -31,16 +31,24 @@ type kvmCPUID struct {
 // KVMGuestIBT reports whether KVM offers its guests Indirect Branch Tracking. The host's "ibt" flag in /proc/cpuinfo
 // does not answer that: KVM virtualizes CET only since Linux 6.18, never on AMD, and not with every module option.
 func KVMGuestIBT() (bool, error) {
-	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+	cpuid, err := kvmSupportedCPUID()
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
-	cpuid := kvmCPUID{nent: kvmMaxCPUIDEntries}
-	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), kvmGetSupportedCPUID, uintptr(unsafe.Pointer(&cpuid))); errno != 0 {
-		return false, fmt.Errorf("KVM_GET_SUPPORTED_CPUID: %w", errno)
-	}
 	return cpuid.ibt(), nil
+}
+
+func kvmSupportedCPUID() (*kvmCPUID, error) {
+	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	cpuid := &kvmCPUID{nent: kvmMaxCPUIDEntries}
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), kvmGetSupportedCPUID, uintptr(unsafe.Pointer(cpuid))); errno != 0 {
+		return nil, fmt.Errorf("KVM_GET_SUPPORTED_CPUID: %w", errno)
+	}
+	return cpuid, nil
 }
 
 // ibt: CPUID leaf 7, subleaf 0, EDX bit 20.
