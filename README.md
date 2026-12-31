@@ -68,3 +68,5 @@ Linux 和 macOS 只发布后端（命令行、HTTP API、MCP）和在浏览器�
 ## 许可证
 
 代码按 `AGPL-3.0-or-later` 发布，见 [LICENSE](LICENSE)。图标和第三方内容见 [NOTICE](NOTICE)。
+
+<!-- trial -->
