@@ -16,8 +16,8 @@
     Subtests are matched by their top-level test name.
   - The raw `-json` stream of both runs is kept in -JsonDir for the artifact; the step summary lists the slowest tests
     of -SlowPackage and the slowest packages.
-  - With -ParallelEmu, run the Windows suite in three processes. Only the first runs are parallel. The parent
-    applies the same retry policy and writes one summary, keeping each process's JSON stream separate.
+  - With -Shard, run one of three parts of the suite, so that CI can give each part its own runner: emu-1 and emu-2
+    each take about half of internal/emu, other takes every other package. The three together run every test once.
 #>
 [CmdletBinding()]
 param(
@@ -28,8 +28,7 @@ param(
     [string]$AllowlistPath = (Join-Path $PSScriptRoot 'ci-retry-allowlist.txt'),
     [string]$SlowPackage = 'internal/emu',
     [int]$Top = 20,
-    [switch]$ParallelEmu,
-    [Parameter(DontShow)][ValidateSet('emu-1', 'emu-2', 'other')][string]$Group
+    [ValidateSet('emu-1', 'emu-2', 'other')][string]$Shard
 )
 
 $ErrorActionPreference = 'Continue'
@@ -42,19 +41,6 @@ $OutputEncoding = $utf8
 # Runs `go test -json @GoArgs` and returns what happened. Output is printed as it would be without -json.
 function Invoke-GoTestJson {
     param([string[]]$GoArgs, [string]$JsonFile)
-
-    # One line can span several Go Output events. Keep its tail local to this process.
-    $pending = [Text.StringBuilder]::new()
-    function Write-GoOutput([string]$Text) {
-        if (!$Group) { Write-Host -NoNewline $Text; return }
-        $end = $Text.LastIndexOf("`n") + 1
-        if ($end) {
-            $lines = $pending.Append($Text, 0, $end).ToString()
-            [void]$pending.Clear()
-            Write-Host -NoNewline ($lines -replace '(?m)^(?=[^\r\n])', "[$Group] ")
-        }
-        [void]$pending.Append($Text, $end, $Text.Length - $end)
-    }
 
     $st = @{
         PkgOut   = @{}                                  # package -> package-level output lines
@@ -78,14 +64,14 @@ function Invoke-GoTestJson {
             if (-not $e -or -not $e.ContainsKey('Action')) {
                 # not a test event (go command message, stderr): show it as it is
                 $st.NonJson++
-                Write-GoOutput "$text`n"
+                Write-Host -NoNewline "$text`n"
                 return
             }
             $pkg = [string]$e['Package']
             $test = [string]$e['Test']
             $key = "$pkg|$test"
             switch ($e['Action']) {
-                'build-output' { Write-GoOutput ([string]$e['Output']) }
+                'build-output' { Write-Host -NoNewline ([string]$e['Output']) }
                 'build-fail' { }
                 'run' {
                     if (-not $st.Running.ContainsKey($pkg)) { $st.Running[$pkg] = [Collections.Generic.HashSet[string]]::new() }
@@ -121,15 +107,15 @@ function Invoke-GoTestJson {
                     $pkgLines = if ($st.PkgOut.ContainsKey($pkg)) { @($st.PkgOut[$pkg]) } else { @() }
                     $pkgText = $pkgLines -join ''
                     if ($action -ne 'fail') {
-                        foreach ($l in ($pkgText -split '(?<=\n)')) { if ($l -match '^(ok|\?)\s') { Write-GoOutput $l } }
+                        foreach ($l in ($pkgText -split '(?<=\n)')) { if ($l -match '^(ok|\?)\s') { Write-Host -NoNewline $l } }
                         return
                     }
                     $mine = @($st.Failed | Where-Object { $_.Pkg -eq $pkg })
                     foreach ($t in $mine) {
                         $k = "$pkg|$($t.Test)"
-                        if ($st.TestOut.ContainsKey($k)) { Write-GoOutput (($st.TestOut[$k]) -join '') }
+                        if ($st.TestOut.ContainsKey($k)) { Write-Host -NoNewline (($st.TestOut[$k]) -join '') }
                     }
-                    Write-GoOutput $pkgText
+                    Write-Host -NoNewline $pkgText
                     $unfinished = $st.Running.ContainsKey($pkg) -and $st.Running[$pkg].Count -gt 0
                     if ($e.ContainsKey('FailedBuild') -or $unfinished -or $mine.Count -eq 0 -or $pkgText -match 'panic: |test timed out|fatal error: |\[build failed\]|\[setup failed\]') {
                         $st.PkgFail.Add($pkg)
@@ -140,7 +126,6 @@ function Invoke-GoTestJson {
         $st.ExitCode = $LASTEXITCODE
     } finally {
         $writer.Dispose()
-        if ($pending.Length) { Write-GoOutput "`n" }
     }
     $st
 }
@@ -173,54 +158,34 @@ function Find-Entry($Entries, [string]$Pkg, [string]$Name, [bool]$Never) {
 $JsonDir = [IO.Directory]::CreateDirectory($JsonDir).FullName
 $firstArgs = @()
 if ($Timeout) { $firstArgs += @('-timeout', $Timeout) }
-if ($Group) {
-    Write-Host "[$Group] starting go test"
-    $result = Invoke-GoTestJson -GoArgs ($firstArgs + $Packages) -JsonFile (Join-Path $JsonDir "gotest-$Group.json")
-    Write-Host "[$Group] go test exit code $($result.ExitCode)"
-    if ($result.ExitCode -ne 0 -and !$result.Failed.Count -and !$result.PkgFail.Count) { $result.PkgFail.Add($Group) }
-    return $result
-}
-
 $allowlist = Read-Allowlist $AllowlistPath
 $rerunJson = Join-Path $JsonDir 'gotest-rerun.json'
-if ($ParallelEmu) {
+$select = $Packages
+if ($Shard) {
     $emu = 'modavd/internal/emu'
     $all = @(go list @Packages)
     if ($LASTEXITCODE -ne 0 -or $all -cnotcontains $emu -or $all.Count -lt 2) { throw 'Unexpected package list' }
-    # Stable by name, even for newly added tests. The complementary -skip covers examples and fuzz seeds as well.
-    $tests = @(go test -list '^Test' $emu | Where-Object { $_ -cmatch '^Test\w*$' } | Sort-Object -Unique -CaseSensitive)
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot list emu tests' }
-    $half = @($tests | Where-Object { [Security.Cryptography.SHA256]::HashData($utf8.GetBytes($_))[0] % 2 -eq 0 })
-    $pattern = '^(' + ($half -join '|') + ')$'
-    $other = @($all | Where-Object { $_ -cne $emu })
-    # Reserve room under CreateProcessW's 32,767 characters for Go, the test binary and their flags.
-    if (!$half.Count -or $half.Count -eq $tests.Count -or $pattern.Length -gt 24000 -or ($other -join ' ').Length -gt 24000) {
-        Write-Warning "Empty partition or long argument list (pattern: $($pattern.Length) chars). Running unsharded."
-        $ParallelEmu = $false
+    if ($Shard -eq 'other') {
+        $select = @($all | Where-Object { $_ -cne $emu })
+    } else {
+        # Stable by name, even for newly added tests. The complementary -skip covers examples and fuzz seeds as well.
+        $tests = @(go test -list '^Test' $emu | Where-Object { $_ -cmatch '^Test\w*$' } | Sort-Object -Unique -CaseSensitive)
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot list emu tests' }
+        $half = @($tests | Where-Object { [Security.Cryptography.SHA256]::HashData($utf8.GetBytes($_))[0] % 2 -eq 0 })
+        $pattern = '^(' + ($half -join '|') + ')$'
+        if ($half.Count -and $half.Count -lt $tests.Count -and $pattern.Length -le 24000) {
+            $select = @($(if ($Shard -eq 'emu-1') { '-run' } else { '-skip' }), $pattern, $emu)
+            Write-Host "$Shard runs $(if ($Shard -eq 'emu-1') { $half.Count } else { $tests.Count - $half.Count }) of $($tests.Count) emu tests"
+        } else {
+            # The pattern must leave room under CreateProcessW's 32,767 characters for Go, the test binary and their
+            # flags. Both emu shards read the same names and get here together: emu-1 runs the whole package.
+            Write-Host "::warning::Cannot split internal/emu ($($half.Count) of $($tests.Count) tests, pattern of $($pattern.Length) characters). emu-1 runs all of it and emu-2 runs nothing."
+            if ($Shard -eq 'emu-2') { exit 0 }
+            $select = @($emu)
+        }
     }
 }
-if ($ParallelEmu) {
-    $groups = @(
-        @{ Name = 'emu-1'; Args = @('-run', $pattern, $emu) }
-        @{ Name = 'emu-2'; Args = @('-skip', $pattern, $emu) }
-        @{ Name = 'other'; Args = $other }
-    )
-    $entry = $PSCommandPath
-    $parts = @($groups | ForEach-Object -ThrottleLimit 3 -Parallel {
-        & $using:entry -Group $_.Name -Packages $_.Args -JsonDir $using:JsonDir -Timeout $using:Timeout
-    })
-    if ($parts.Count -ne $groups.Count) { throw 'Missing Go test results' }
-    $failedGroups = @($parts | Where-Object { $_.ExitCode -ne 0 })
-    $first = @{
-        ExitCode = [int]($failedGroups.Count -gt 0)
-        Failed = @(foreach ($part in $parts) { $part.Failed })
-        PkgFail = @(foreach ($part in $parts) { $part.PkgFail })
-        Times = @(foreach ($part in $parts) { $part.Times })
-        PkgTimes = @(foreach ($part in $parts) { $part.PkgTimes })
-    }
-} else {
-    $first = Invoke-GoTestJson -GoArgs ($firstArgs + $Packages) -JsonFile (Join-Path $JsonDir 'gotest.json')
-}
+$first = Invoke-GoTestJson -GoArgs ($firstArgs + $select) -JsonFile (Join-Path $JsonDir "gotest$(if ($Shard) { "-$Shard" }).json")
 Write-Host "go test exit code $($first.ExitCode); $($first.Failed.Count) failed tests, $($first.PkgFail.Count) packages failed as a whole"
 
 # ---- timing summary

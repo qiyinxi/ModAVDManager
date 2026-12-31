@@ -38,11 +38,12 @@ jobs:
         id: scope
         run: python3 -B -I scripts/ci_scope.py
 
-  checks:
+  windows:
+    name: Windows checks and build
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       # 'false' when the PR only changes documentation: the Go and Node steps are skipped, the repository checks still run
       FULL: ${{ needs.changes.outputs.docs_only != 'true' }}
@@ -92,22 +93,6 @@ jobs:
       - name: go vet
         if: env.FULL == 'true'
         run: go vet ./...
-      # Guest shell script tests are skipped on Windows (Git's sh is far too slow); Linux and macOS run them.
-      # scripts/ci-gotest.ps1 runs go test -json and reruns the tests that failed once. Only the tests listed in
-      # scripts/ci-retry-allowlist.txt turn green when the rerun passes; any other failure still fails the step (the
-      # summary says whether its rerun passed). It also writes the slowest tests to the step summary.
-      - name: go test
-        if: env.FULL == 'true'
-        shell: pwsh
-        run: scripts/ci-gotest.ps1 -ParallelEmu -Timeout 10m
-      - name: go test json (timings)
-        if: ${{ !cancelled() && env.FULL == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: go-test-json
-          path: ${{ runner.temp }}/gotest*.json
-          if-no-files-found: ignore
-          retention-days: 7
       - name: build
         if: env.FULL == 'true'
         shell: pwsh
@@ -115,6 +100,75 @@ jobs:
           pwsh -NoProfile -File build.ps1
           Get-FileHash out\tools\modavd.exe -Algorithm SHA256
           Get-FileHash out\ModAVD.exe -Algorithm SHA256
+
+  # Almost all of internal/emu has to run one test at a time, so it is split over two runners. On one runner the three
+  # shards slowed each other down by more than half.
+  go-test:
+    name: go test (${{ matrix.shard }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [emu-1, emu-2, other]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # go.mod's go line is "go 1.26", which setup-go resolves to the newest 1.26.x; build.ps1 wants the exact
+      # toolchain line.
+      - name: go version
+        id: go
+        shell: pwsh
+        run: |
+          $v = (Select-String -LiteralPath go.mod -Pattern '^toolchain\s+go(\S+)' | Select-Object -First 1).Matches.Groups[1].Value
+          if (-not $v) { throw 'go.mod has no toolchain line' }
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      # Guest shell script tests are skipped on Windows (Git's sh is far too slow); Linux and macOS run them.
+      # scripts/ci-gotest.ps1 runs go test -json and reruns the tests that failed once. Only the tests listed in
+      # scripts/ci-retry-allowlist.txt turn green when the rerun passes; any other failure still fails the step (the
+      # summary says whether its rerun passed). It also writes the slowest tests to the step summary.
+      - name: go test
+        shell: pwsh
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: scripts/ci-gotest.ps1 -Shard $env:SHARD -Timeout 10m
+      - name: go test json (timings)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-test-json-${{ matrix.shard }}
+          path: ${{ runner.temp }}/gotest*.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The required check for the Windows jobs above, so the name stays. GitHub counts a skipped required check as passed:
+  # always() makes this job run, and fail, when the run was cancelled or a job it needs did not run.
+  checks:
+    needs: [changes, windows, go-test]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Windows checks, build and go test passed
+        shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          WINDOWS: ${{ needs.windows.result }}
+          GO_TEST: ${{ needs.go-test.result }}
+        run: |
+          echo "changes: $CHANGES (documentation only: ${DOCS_ONLY:-unknown}); windows: $WINDOWS; go test: $GO_TEST"
+          [ "$WINDOWS" = success ] || exit 1
+          [ "$GO_TEST" = success ] && exit 0
+          # Only a pull request that changes nothing but documentation may skip the Go tests.
+          [ "$GO_TEST" = skipped ] && [ "$CHANGES" = success ] && [ "$DOCS_ONLY" = true ]
 
   shared-scripts:
     runs-on: ubuntu-24.04
